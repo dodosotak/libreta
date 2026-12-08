@@ -188,7 +188,8 @@ class SheetScanner(
             list.addView(row)
         }
         list.addView(TextView(activity).apply {
-            text = "Ťuknutím na zásielku opravíte adresu alebo telefón."
+            text = "Ťuknutím na zásielku opravíte adresu alebo telefón.\n" +
+                "Chýba nejaká? „Ďalšia strana“ a odfoťte ten istý papier ešte raz (zblízka, rovno) – pridajú sa len chýbajúce."
             textSize = 13f
             alpha = 0.7f
             setPadding(0, dp(8), 0, 0)

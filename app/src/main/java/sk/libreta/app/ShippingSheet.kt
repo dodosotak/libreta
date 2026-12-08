@@ -81,9 +81,16 @@ object ShippingSheet {
         return rows.map { row -> row.sortedBy { it.x }.joinToString(" ") { it.line.text.trim() } }
     }
 
-    private val SHIPMENT = Regex("""\b[PР]\s?/\s?(\d{3,7})\s?/\s?([A-Z0-9]{2,6})\s?/\s?(\d{4})""")
+    /**
+     * "P/15580/LKOS/2026"; the recogniser sometimes reads digits as letters ("1558O", "I5580") or a slash as "|" / "l",
+     * so those are accepted and put right in [ref].
+     */
+    private val SHIPMENT = Regex("""\b[PР]\s?[/|lI]\s?([\dOoBIl]{3,7})\s?[/|lI]\s?([A-Z0-9]{2,6})\s?[/|lI]\s?([\dOo]{4})""")
+    /** The second number of a shipment's row ("LCD/498824177") – starts a shipment when its P-number is unreadable. */
+    private val LCD = Regex("""\bL[CG]D\s?[/|lI]\s?(\d{6,})""")
     private val WINDOW = Regex("""(\d{1,2})[:.,](\d{2})\s*[-–—~]*\s*(\d{1,2})[:.,](\d{2})""")
-    private val RECIPIENT = Regex("""(?i)pr\S{0,3}emca\s*[:;.,]?\s*(.*)""")
+    /** "Príjemca:", also misread ("Prijemca", "Pnjemca", "Príiemca"…). */
+    private val RECIPIENT = Regex("""(?i)\bp\S{0,4}emca\s*[:;.,]?\s*(.*)""")
     private val SENDER = Regex("""(?i)odosiela""")
     private val PHONE = Regex("""(\+\s?\d{3}\s?\d{3}\s?\d{3}\s?\d{3,4}|\b0\d{3}\s?\d{3}\s?\d{3})\b""")
     private val ZIP_CITY = Regex("""^(.*?)[\s,]+(?:SK|CZ|5K|S K)?[\s-]*(\d{3}\s?\d{2})\s+(.+)$""")
@@ -94,26 +101,60 @@ object ShippingSheet {
     /** Leaders and underlines ("_ _ _ _", "- - -", "....") left from the sheet's dotted lines. */
     private val LEADERS = Regex("""(\s*[_\-–—.·•|]\s*){2,}""")
 
+    private fun isHead(row: String) = SHIPMENT.containsMatchIn(row) || LCD.containsMatchIn(row)
+
+    private fun isRecipient(row: String) = RECIPIENT.containsMatchIn(row) && !SENDER.containsMatchIn(row)
+
+    /**
+     * A shipment starts at its number's row – or, when that row was misread, at a second "Príjemca" in the same
+     * block, so two shipments are never merged into one (the second one used to get lost).
+     */
     fun parse(rows: List<String>): List<ScannedStop> {
         val blocks = mutableListOf<MutableList<String>>()
         for (raw in rows) {
             val row = raw.replace(LEADERS, " ").replace(Regex("\\s+"), " ").trim()
             if (row.isEmpty()) continue
-            if (SHIPMENT.containsMatchIn(row)) blocks += mutableListOf(row)
-            else blocks.lastOrNull()?.add(row)
+            val block = blocks.lastOrNull()
+            when {
+                isHead(row) -> blocks += mutableListOf(row)
+                isRecipient(row) && block != null && block.any(::isRecipient) -> blocks += mutableListOf(row)
+                else -> block?.add(row)
+            }
         }
         return blocks.mapNotNull(::parseBlock)
     }
 
+    /** Letters the recogniser puts in place of digits. */
+    private fun digits(text: String) = text.map { c ->
+        when (c) {
+            'O', 'o' -> '0'
+            'B' -> '8'
+            'I', 'l' -> '1'
+            else -> c
+        }
+    }.joinToString("")
+
     private fun parseBlock(rows: List<String>): ScannedStop? {
-        val head = rows.first()
-        val shipment = SHIPMENT.find(head)!!
-        val ref = "P/${shipment.groupValues[1]}/${shipment.groupValues[2]}/${shipment.groupValues[3]}"
+        val head = rows.first().takeIf(::isHead).orEmpty()
+        val shipment = SHIPMENT.find(head)
+        val ref = when {
+            shipment != null -> "P/${digits(shipment.groupValues[1])}/${shipment.groupValues[2]}/${digits(shipment.groupValues[3])}"
+            else -> LCD.find(head)?.let { "LCD/${it.groupValues[1]}" }.orEmpty()
+        }
         val window = WINDOW.find(head)
         val headCity = window?.let { head.substring(it.range.last + 1) }.orEmpty().let(::cleanCity)
 
-        val recipientIndex = rows.indexOfFirst { RECIPIENT.containsMatchIn(it) && !SENDER.containsMatchIn(it) }
-        if (recipientIndex < 0) return null
+        val recipientIndex = rows.indexOfFirst(::isRecipient)
+        // No readable recipient: keep the shipment with the town from its row, the driver fixes the street in the list.
+        if (recipientIndex < 0) {
+            if (ref.isEmpty() && headCity.isEmpty()) return null
+            return ScannedStop(
+                ref = ref, street = "", zip = "", city = headCity, phone = "",
+                window = window?.let(::windowText).orEmpty(),
+                windowFrom = window?.let { it.groupValues[1].toInt() * 60 + it.groupValues[2].toInt() },
+                windowTo = window?.let { it.groupValues[3].toInt() * 60 + it.groupValues[4].toInt() },
+            )
+        }
         var text = RECIPIENT.find(rows[recipientIndex])!!.groupValues[1]
         // The customer's ID may stand on the same printed row, right of the recipient.
         text = CUSTOMER_ID.replace(text, " ")
@@ -158,7 +199,7 @@ object ShippingSheet {
             zip = zip,
             city = city,
             phone = phone.orEmpty(),
-            window = window?.let { "${it.groupValues[1].toInt()}:${it.groupValues[2]}–${it.groupValues[3].toInt()}:${it.groupValues[4]}" }.orEmpty(),
+            window = window?.let(::windowText).orEmpty(),
             windowFrom = window?.let { it.groupValues[1].toInt() * 60 + it.groupValues[2].toInt() },
             windowTo = window?.let { it.groupValues[3].toInt() * 60 + it.groupValues[4].toInt() },
             items = ITEMS.find(all)?.groupValues?.get(1)?.toIntOrNull(),
@@ -167,6 +208,9 @@ object ShippingSheet {
             notes = notes.take(300),
         )
     }
+
+    private fun windowText(m: MatchResult) =
+        "${m.groupValues[1].toInt()}:${m.groupValues[2]}–${m.groupValues[3].toInt()}:${m.groupValues[4]}"
 
     /** "Valaliky", without leftovers of the leaders or a handwritten number after it. */
     private fun cleanCity(text: String): String =

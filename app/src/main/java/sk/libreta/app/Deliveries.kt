@@ -544,9 +544,11 @@ class DeliveriesActivity : androidx.appcompat.app.AppCompatActivity() {
     }
 
     private fun render() {
+        // Only own deliveries and the free ones to take – other drivers' ones are none of this driver's business.
         val all = (dayList + unfinished.filter { it.date < workDay }).distinctBy { it.id }
+            .filter { it.status == DeliveryStatus.OPEN || it.driverId == driverId }
         // Delivered ones drop out of the driver's list (the owner still sees them in the day's list).
-        // Mine on the way first (in the planned route order), then free ones, then others on the way.
+        // Mine on the way first (in the planned route order), then free ones.
         fun mineOnTheWay(d: Delivery) = d.status == DeliveryStatus.IN_PROGRESS && d.driverId == driverId
         adapter.items = all.filter { it.status != DeliveryStatus.DONE }.sortedWith(
             compareBy<Delivery> { if (mineOnTheWay(it)) 0 else it.status.ordinal + 1 }

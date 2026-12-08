@@ -78,6 +78,32 @@ class ShippingSheetTest {
     }
 
     @Test
+    fun keepsShipmentsWithMisreadNumbersOrRecipient() {
+        val stops = ShippingSheet.parse(
+            listOf(
+                // Digits read as letters and a slash as "|".
+                "P/1551B|LKOS/2O26 LCD/498501811 8:00 - 16:00 Betliar",
+                "Príjemca: Nám.J.Pavlíka 199 SK 04921 Betliar +421904633307",
+                "Počet položiek: 52 Číslo:2.00 Hmotnosť: 112,45",
+                // The P-number unreadable, the LCD number still there.
+                "P/ 15 LKOS LCD/498877395 8:00 - 12:00 Revúca",
+                "Pnjemca: Andreja Hlinku 1030/2 SK 05001 Revúca +421903531926",
+                // No number row at all: the second recipient starts a shipment of its own.
+                "Príjemca: Južná 172/37 SK 04417 Slanec +421949300706",
+                // The recipient row unreadable: the town from the number's row.
+                "P/15553/LKOS/2026 LCD/498646296 8:00 - 16:00 Drnava",
+                "Počet položiek: 10",
+            )
+        )
+        assertEquals(listOf("P/15518/LKOS/2026", "LCD/498877395", "", "P/15553/LKOS/2026"), stops.map { it.ref })
+        assertEquals("Nám.J.Pavlíka 199", stops[0].street)
+        assertEquals("Andreja Hlinku 1030/2", stops[1].street)
+        assertEquals("Južná 172/37", stops[2].street)
+        assertEquals("Drnava", stops[3].city)
+        assertEquals("", stops[3].street)
+    }
+
+    @Test
     fun noShipmentsInOtherText() {
         assertEquals(emptyList<ScannedStop>(), ShippingSheet.parse(listOf("Nákupný zoznam", "mlieko, chlieb")))
     }

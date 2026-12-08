@@ -537,7 +537,8 @@ function visibleDeliveries() {
 
 function renderDeliveries() {
   if (!driver) return;
-  const all = visibleDeliveries();
+  // Only own deliveries and the free ones to take – not other drivers' ones (like the Android app).
+  const all = visibleDeliveries().filter((d) => d.status === "OPEN" || d.driverId === driverId);
   // Delivered ones drop out of the driver's list (the owner still sees them); the count above keeps them.
   const list = all.filter((d) => d.status !== "DONE");
   const key = workDay();
