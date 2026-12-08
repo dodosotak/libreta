@@ -10,13 +10,12 @@ import android.text.InputType
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
-import android.widget.RadioButton
-import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
 import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.button.MaterialButton
 import com.google.android.material.chip.Chip
 import com.google.android.material.chip.ChipDrawable
 import com.google.android.material.chip.ChipGroup
@@ -57,11 +56,22 @@ fun navigateTo(context: Context, place: String) {
     Toast.makeText(context, "V telefóne nie je aplikácia na navigáciu.", Toast.LENGTH_LONG).show()
 }
 
+/** Who has a delivery, as the owner sets it: free, someone on the way ([driverId]), or delivered. */
+private data class Holder(val status: DeliveryStatus, val driverId: String?, val driverName: String?, val label: String)
+
+/** The owner gives a delivery to [driverId] (a driver or [Delivery.BY_OWNER]) and finds it on the map for the route. */
+fun assignDelivery(context: Context, delivery: Delivery, id: String, driverId: String, driverName: String) {
+    Repo.assignDelivery(id, driverId, driverName)
+    if (delivery.point == null) Repo.locateDelivery(context, id, delivery.place)
+}
+
 /**
  * The owner adds a delivery for [date] or edits [existing]. "Uložiť a ďalšia" keeps the dialog open for the next one,
- * so a whole morning's list goes in quickly. For an existing delivery the owner can also correct its status.
+ * so a whole morning's list goes in quickly. "Kto ju vezie": free, the owner himself, one of [drivers] (or delivered).
  */
-fun showDeliveryDialog(context: Context, date: LocalDate, existing: Delivery?, onAdded: (Delivery) -> Unit = {}) {
+fun showDeliveryDialog(
+    context: Context, date: LocalDate, existing: Delivery?, drivers: List<Driver> = emptyList(), onAdded: (Delivery) -> Unit = {},
+) {
     val title = textField(
         context, "Zásielka – obchody (napr. Sinsay, Cropp, Town)",
         InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES, existing?.title.orEmpty(),
@@ -72,24 +82,33 @@ fun showDeliveryDialog(context: Context, date: LocalDate, existing: Delivery?, o
     )
     val note = textField(context, "Poznámka (nepovinné)", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES, existing?.note.orEmpty())
     val phone = textField(context, "Telefón príjemcu (nepovinné)", InputType.TYPE_CLASS_PHONE, existing?.phone.orEmpty())
-    val status = RadioGroup(context).apply {
-        DeliveryStatus.entries.forEach { s ->
-            addView(RadioButton(context).apply {
-                id = View.generateViewId()
-                tag = s
-                text = when (s) {
-                    DeliveryStatus.OPEN -> "Voľná (nikto ju nemá)"
-                    DeliveryStatus.IN_PROGRESS -> "Vezie ${existing?.driverName.orEmpty()}"
-                    DeliveryStatus.DONE -> "Doručená"
-                }
-                // "On the way" needs a driver – only kept, never set by the owner.
-                isEnabled = s != DeliveryStatus.IN_PROGRESS || existing?.driverId != null
-                isChecked = s == existing?.status
-            })
-        }
-        visibility = if (existing == null) View.GONE else View.VISIBLE
+    val free = Holder(DeliveryStatus.OPEN, null, null, "Nikto – voľná, vodiči si ju vezmú")
+    val holders = listOf(free, Holder(DeliveryStatus.IN_PROGRESS, Delivery.BY_OWNER, Delivery.OWNER_NAME, "Ja – veziem sám")) +
+        drivers.filter { it.active }.map { Holder(DeliveryStatus.IN_PROGRESS, it.id, it.name, it.name) } +
+        listOfNotNull(if (existing != null) Holder(DeliveryStatus.DONE, existing.driverId, existing.driverName, "Doručená") else null)
+    var holder = when (existing?.status) {
+        null, DeliveryStatus.OPEN -> free
+        DeliveryStatus.DONE -> holders.last()
+        DeliveryStatus.IN_PROGRESS -> holders.firstOrNull { it.status == DeliveryStatus.IN_PROGRESS && it.driverId == existing.driverId }
+            ?: Holder(DeliveryStatus.IN_PROGRESS, existing.driverId, existing.driverName, existing.driverName.orEmpty())
     }
-    val form = dialogForm(context, title, place, note, phone, status)
+    val holderButton = MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+        setIconResource(R.drawable.ic_truck)
+        gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
+        fun show() { text = "Vezie: ${holder.label}" }
+        show()
+        setOnClickListener {
+            MaterialAlertDialogBuilder(context)
+                .setTitle("Kto ju vezie?")
+                .setSingleChoiceItems(holders.map { it.label }.toTypedArray(), holders.indexOf(holder)) { d, which ->
+                    holder = holders[which]
+                    show()
+                    d.dismiss()
+                }
+                .show()
+        }
+    }
+    val form = dialogForm(context, title, place, note, phone, holderButton)
     val builder = MaterialAlertDialogBuilder(context)
         .setTitle(if (existing == null) "Nová zásielka – ${date.format(Fmt.DAY)}" else "Upraviť zásielku")
         .setIcon(R.drawable.ic_package)
@@ -120,10 +139,13 @@ fun showDeliveryDialog(context: Context, date: LocalDate, existing: Delivery?, o
             title = t.take(200), place = place.value.trim().take(200), note = note.value.trim().take(500),
             phone = phone.value.trim().take(30),
         )
-        Repo.saveDelivery(saved)
-        if (existing == null) onAdded(saved)
-        val chosen = status.findViewById<RadioButton>(status.checkedRadioButtonId)?.tag as? DeliveryStatus
-        if (existing != null && chosen != null && chosen != existing.status) Repo.setDeliveryStatus(existing, chosen)
+        val id = Repo.saveDelivery(saved)
+        val changed = existing == null || holder.status != existing.status || holder.driverId != existing.driverId
+        if (changed) when (holder.status) {
+            DeliveryStatus.IN_PROGRESS -> assignDelivery(context, saved, id, holder.driverId!!, holder.driverName.orEmpty())
+            else -> if (existing != null) Repo.setDeliveryStatus(existing, holder.status)
+        }
+        if (existing == null) onAdded(saved.copy(id = id, status = holder.status, driverId = holder.driverId))
         return true
     }
     dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener { if (save()) dialog.dismiss() }
@@ -172,8 +194,19 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
             delivery.driverId in Session.ownerDeliveryIds(requireContext())
         when {
             onMyWay -> row.itemView.setOnClickListener { showMine(delivery) }
-            Session.canEdit(requireContext()) -> row.itemView.setOnClickListener { showDeliveryDialog(requireContext(), date, delivery) }
+            Session.canEdit(requireContext()) -> row.itemView.setOnClickListener {
+                showDeliveryDialog(requireContext(), date, delivery, assignable())
+            }
             delivery.place.isNotBlank() -> row.itemView.setOnClickListener { navigateTo(requireContext(), delivery.place) }
+        }
+        // A free one: the owner takes it himself with one tap (another driver: in the form).
+        if (delivery.status == DeliveryStatus.OPEN && Session.canEdit(requireContext())) {
+            row.action.visibility = View.VISIBLE
+            row.action.text = "Beriem"
+            row.action.setOnClickListener {
+                assignDelivery(requireContext(), delivery, delivery.id, Delivery.BY_OWNER, Delivery.OWNER_NAME)
+                Toast.makeText(requireContext(), "Vezieš: ${delivery.title} – nájdeš ju v Moje", Toast.LENGTH_SHORT).show()
+            }
         }
         // The owner on his own run: deliver and call right from the list.
         if (onMyWay) {
@@ -195,6 +228,9 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
         }
     }
 
+    /** Drivers the owner can give a delivery to – not his own driver record, that one is "Ja". */
+    private fun assignable() = drivers.filter { it.id != Session.ownDriverId(requireContext()) }
+
     /** The owner's own delivery on the way: where to go first, editing second. */
     private fun showMine(delivery: Delivery) {
         val context = requireContext()
@@ -209,7 +245,7 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
                     delivery.statusText,
                 ).joinToString("\n\n")
             )
-            .setNeutralButton("Upraviť") { _, _ -> showDeliveryDialog(context, date, delivery) }
+            .setNeutralButton("Upraviť") { _, _ -> showDeliveryDialog(context, date, delivery, assignable()) }
         if (delivery.place.isNotBlank() || delivery.point != null) builder.setPositiveButton("Navigovať") { _, _ ->
             val point = delivery.point
             navigateTo(context, if (point != null) "${point.lat},${point.lng}" else delivery.place)
@@ -235,7 +271,7 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
         }
         val fab = view.findViewById<FloatingActionButton>(R.id.fab)
         fab.visibility = if (Session.canEdit(requireContext())) View.VISIBLE else View.GONE
-        fab.setOnClickListener { showDeliveryDialog(requireContext(), date, null) { reveal(it.driverId) } }
+        fab.setOnClickListener { showDeliveryDialog(requireContext(), date, null, assignable()) { reveal(it.driverId) } }
         val copy = view.findViewById<View>(R.id.copy)
         copy.visibility = if (Session.canEdit(requireContext())) View.VISIBLE else View.GONE
         copy.setOnClickListener { pickCopySource() }

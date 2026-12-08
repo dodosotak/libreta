@@ -519,8 +519,11 @@ object Repo {
             onChange(snap!!.documents.mapNotNull(::toDelivery))
         }
 
-    /** The owner's entry; editing keeps who has it and its status ([setDeliveryStatus] changes those). */
-    fun saveDelivery(delivery: Delivery) {
+    /**
+     * The owner's entry; editing keeps who has it and its status ([setDeliveryStatus] / [assignDelivery] change those).
+     * Returns the delivery's id (a new one for a new delivery).
+     */
+    fun saveDelivery(delivery: Delivery): String {
         val data = mapOf(
             "date" to delivery.date.toString(),
             "title" to delivery.title,
@@ -528,17 +531,42 @@ object Repo {
             "note" to delivery.note,
             "phone" to delivery.phone,
         )
+        val ref = if (delivery.id.isEmpty()) deliveries.document() else deliveries.document(delivery.id)
         val task = if (delivery.id.isEmpty()) {
-            deliveries.add(
+            ref.set(
                 data + mapOf(
                     "order" to System.currentTimeMillis(), "status" to DeliveryStatus.OPEN.name,
                     "driverId" to null, "driverName" to null, "takenAt" to null, "doneAt" to null,
                 )
             )
         } else {
-            deliveries.document(delivery.id).update(data)
+            ref.update(data)
         }
         task.addOnFailureListener(::report)
+        return ref.id
+    }
+
+    /** The owner gives a delivery (also a free one) to a driver or to himself ([Delivery.BY_OWNER]): it is on the way. */
+    fun assignDelivery(id: String, driverId: String, driverName: String) {
+        deliveries.document(id).update(
+            mapOf(
+                "status" to DeliveryStatus.IN_PROGRESS.name, "driverId" to driverId, "driverName" to driverName,
+                "takenAt" to FieldValue.serverTimestamp(), "doneAt" to null,
+            )
+        ).addOnFailureListener(::report)
+    }
+
+    /**
+     * Finds [place] on the map (in the background) and stores it with the delivery, so it shows on the route map.
+     * Nothing happens when the place can't be found.
+     */
+    fun locateDelivery(context: Context, id: String, place: String) {
+        if (place.isBlank()) return
+        val app = context.applicationContext
+        Thread {
+            val found = RouteMatrix.geocode(app, place, "", "") ?: return@Thread
+            deliveries.document(id).update(mapOf("lat" to found.point.lat, "lng" to found.point.lng)).addOnFailureListener(::report)
+        }.start()
     }
 
     /** The owner's correction: back to free (nobody has it), or marked delivered. */
