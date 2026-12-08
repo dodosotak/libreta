@@ -525,10 +525,12 @@ function visibleDeliveries() {
 
 function renderDeliveries() {
   if (!driver) return;
-  const list = visibleDeliveries();
+  const all = visibleDeliveries();
+  // Delivered ones drop out of the driver's list (the owner still sees them); the count above keeps them.
+  const list = all.filter((d) => d.status !== "DONE");
   const key = workDay();
   $("deliveries-day").textContent = key === dateKey(new Date()) ? "" : `· ${day(parseDate(key))}`;
-  const n = (s) => list.filter((d) => d.status === s).length;
+  const n = (s) => all.filter((d) => d.status === s).length;
   $("deliveries-counts").textContent = [
     n("OPEN") && `voľné ${n("OPEN")}`, n("IN_PROGRESS") && `vezú sa ${n("IN_PROGRESS")}`, n("DONE") && `doručené ${n("DONE")}`,
   ].filter(Boolean).join(" · ");
@@ -543,6 +545,7 @@ function renderDeliveries() {
       + `<div class="sub">${escape(sub)}</div></div>${button}</li>`;
   }).join("");
   $("delivery-list").hidden = !list.length;
+  $("deliveries-empty").textContent = all.length ? "Všetko je doručené 👍" : "Zatiaľ žiadne zásielky – majiteľ ich zadá pred smenou.";
   $("deliveries-empty").hidden = list.length > 0;
 }
 

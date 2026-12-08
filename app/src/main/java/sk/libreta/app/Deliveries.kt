@@ -288,7 +288,8 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
 
 /**
  * The driver's deliveries: the work day's list shared by all drivers plus deliveries left over from earlier days.
- * Take a free one ("Beriem"), mark it delivered ("Doručené"), or give it back.
+ * Take a free one ("Beriem"), mark it delivered ("Doručené" – it then leaves the driver's list,
+ * the owner still sees it), or give it back.
  */
 class DeliveriesActivity : androidx.appcompat.app.AppCompatActivity() {
 
@@ -345,7 +346,6 @@ class DeliveriesActivity : androidx.appcompat.app.AppCompatActivity() {
         fab.visibility = View.GONE
         fab.setOnClickListener { scanner.start() }
         empty = findViewById(R.id.empty)
-        empty.text = "Na dnes zatiaľ nie sú žiadne zásielky.\nMajiteľ ich zadá pred smenou, alebo odfoťte nákladný list tlačidlom s fotoaparátom."
     }
 
     override fun onStart() {
@@ -372,14 +372,20 @@ class DeliveriesActivity : androidx.appcompat.app.AppCompatActivity() {
 
     private fun render() {
         val all = (dayList + unfinished.filter { it.date < workDay }).distinctBy { it.id }
-        // Mine on the way first (in the planned route order), then free ones, then others on the way, delivered last.
+        // Delivered ones drop out of the driver's list (the owner still sees them in the day's list).
+        // Mine on the way first (in the planned route order), then free ones, then others on the way.
         fun mineOnTheWay(d: Delivery) = d.status == DeliveryStatus.IN_PROGRESS && d.driverId == driverId
-        adapter.items = all.sortedWith(
+        adapter.items = all.filter { it.status != DeliveryStatus.DONE }.sortedWith(
             compareBy<Delivery> { if (mineOnTheWay(it)) 0 else it.status.ordinal + 1 }
                 .thenBy { if (mineOnTheWay(it)) LocalDate.MIN else it.date }.thenBy { it.order }
         )
         supportActionBar?.subtitle = deliveryCounts(all).ifEmpty { null }
-        empty.visibility = if (all.isEmpty()) View.VISIBLE else View.GONE
+        empty.text = if (all.isEmpty()) {
+            "Na dnes zatiaľ nie sú žiadne zásielky.\nMajiteľ ich zadá pred smenou, alebo odfoťte nákladný list tlačidlom s fotoaparátom."
+        } else {
+            "Všetko je doručené 👍"
+        }
+        empty.visibility = if (adapter.items.isEmpty()) View.VISIBLE else View.GONE
         fab.visibility = if (driver?.active == true) View.VISIBLE else View.GONE
         invalidateOptionsMenu()
     }
