@@ -46,6 +46,8 @@ class SheetScanner(
     private val driver: (() -> Driver?)? = null,
     /** In the office: the drivers to choose from. */
     private val drivers: () -> List<Driver> = { emptyList() },
+    /** After saving: who got the deliveries ([Delivery.driverId], null = free ones). */
+    private val onSaved: (String?) -> Unit = {},
 ) {
     private val activity: AppCompatActivity get() = host()
 
@@ -368,6 +370,7 @@ class SheetScanner(
             }
             found.clear()
             chosen.clear()
+            onSaved(target.id)
             val count = Fmt.count(deliveries.size, "zásielka", "zásielky", "zásielok")
             Toast.makeText(
                 act,

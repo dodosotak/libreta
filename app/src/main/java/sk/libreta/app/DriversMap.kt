@@ -1,27 +1,26 @@
 package sk.libreta.app
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.webkit.WebResourceRequest
-import android.webkit.WebView
-import android.webkit.WebViewClient
+import android.view.Gravity
 import android.widget.FrameLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import org.json.JSONArray
-import org.json.JSONObject
+import com.google.android.gms.maps.GoogleMap
+import com.google.android.gms.maps.model.CircleOptions
+import com.google.android.gms.maps.model.MarkerOptions
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.time.Duration
 import java.time.LocalDateTime
 
 /**
- * All drivers' last positions on one map (OpenStreetMap via Leaflet in a WebView – no API key).
- * A tap on a pin shows the name and age with "Navigovať" and "Zavolať". The driver sees themselves as "Ty";
- * opened from the office ([openForOffice]) it shows only the drivers.
+ * All drivers' last positions on one Google map, with the phone's own live position (the blue dot).
+ * A tap on a driver shows the name and age with "Navigovať" and "Zavolať". A driver's own sent position is drawn
+ * as "Ty" only when the live dot isn't available; opened from the office ([open] with office) it shows only the drivers.
  */
 class DriversMapActivity : AppCompatActivity() {
 
@@ -29,10 +28,12 @@ class DriversMapActivity : AppCompatActivity() {
     private var driverId: String? = null
     private var locations = emptyList<DriverLocation>()
     private var contacts = emptyList<Contact>()
-    private var ready = false
+    private var map: GoogleMap? = null
+    private var fitted = false
     private val listeners = Listeners()
     private val handler = Handler(Looper.getMainLooper())
-    private lateinit var web: WebView
+    private lateinit var root: FrameLayout
+    private lateinit var empty: TextView
     private val tick = object : Runnable {
         override fun run() {
             push()
@@ -40,7 +41,6 @@ class DriversMapActivity : AppCompatActivity() {
         }
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         driverId = if (intent.getBooleanExtra(EXTRA_OFFICE, false)) null else Session.driverId(this) ?: return finish()
@@ -49,25 +49,20 @@ class DriversMapActivity : AppCompatActivity() {
         title = "Mapa vodičov"
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
         // The list layout's content is replaced by the map.
-        val root = findViewById<FrameLayout>(R.id.root)
-        root.removeAllViews()
-        web = WebView(this)
-        root.addView(web, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-        web.settings.javaScriptEnabled = true
-        web.settings.domStorageEnabled = true
-        web.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = open(request.url)
-
-            override fun onPageFinished(view: WebView, url: String?) {
-                ready = true
-                push()
+        root = findViewById(R.id.root)
+        MapUi.attach(this, root) { m ->
+            map = m
+            m.setOnMarkerClickListener { marker ->
+                (marker.tag as? String)?.let(::showPerson)
+                true
             }
+            push()
         }
-        val html = assets.open("map/map.html").bufferedReader().readText()
-            .replace("/*LEAFLET_CSS*/", assets.open("map/leaflet.css").bufferedReader().readText())
-            .replace("/*LEAFLET_JS*/", assets.open("map/leaflet.js").bufferedReader().readText())
-        // An https base gives the tile requests a referrer, as the OpenStreetMap tile policy asks.
-        web.loadDataWithBaseURL("https://libreta-sklad.web.app/", html, "text/html", "utf-8", null)
+        empty = MapUi.infoBox(this, Gravity.TOP).apply {
+            text = "Za posledných ${DriverLocation.SHOWN_HOURS} hodín nikto neposlal polohu."
+            visibility = android.view.View.GONE
+        }
+        root.addView(empty)
     }
 
     override fun onStart() {
@@ -93,49 +88,64 @@ class DriversMapActivity : AppCompatActivity() {
         handler.removeCallbacks(tick)
     }
 
-    override fun onDestroy() {
-        web.destroy()
-        super.onDestroy()
-    }
-
     override fun onSupportNavigateUp(): Boolean {
         finish()
         return true
     }
 
-    /** Sends the fresh positions to the page (also every 30 s, so "pred 5 min" stays right). */
+    private fun fresh(now: LocalDateTime) = locations.filter { it.isFresh(now) }
+
+    /** Draws the fresh positions (also every 30 s, so "pred 5 min" and the grey of old ones stay right). */
     private fun push() {
-        if (!ready) return
+        val map = map ?: return
         val now = LocalDateTime.now()
-        val phones = contacts.associateBy { it.id }
-        val people = JSONArray()
-        locations.filter { it.isFresh(now) }.forEach { l ->
-            people.put(
-                JSONObject()
-                    .put("id", l.driverId)
-                    .put("name", phones[l.driverId]?.name ?: l.name)
-                    .put("lat", l.lat)
-                    .put("lng", l.lng)
-                    .put("accuracy", l.accuracy)
-                    .put("age", l.ageText(now))
-                    .put("phone", phones[l.driverId]?.phone.orEmpty())
-                    .put("me", l.driverId == driverId)
-                    .put("old", l.at != null && Duration.between(l.at, now).toMinutes() > 30)
-            )
+        val names = contacts.associateBy { it.id }
+        val liveDot = map.isMyLocationEnabled
+        val shown = fresh(now).filter { !(liveDot && it.driverId == driverId) }
+        map.clear()
+        empty.visibility = if (fresh(now).isEmpty()) android.view.View.VISIBLE else android.view.View.GONE
+        shown.forEach { l ->
+            val me = l.driverId == driverId
+            val old = l.at != null && Duration.between(l.at, now).toMinutes() > 30
+            val color = when {
+                me -> MapUi.GREEN
+                old -> MapUi.GREY
+                else -> MapUi.BLUE
+            }
+            val name = if (me) "Ty" else names[l.driverId]?.name ?: l.name
+            map.addMarker(
+                MarkerOptions().position(MapUi.point(LatLng(l.lat, l.lng)))
+                    .icon(MapUi.pin(this, name, color))
+                    .anchor(0.5f, MapUi.pinAnchorY(this))
+                    .title(name)
+            )?.tag = l.driverId
+            if (l.accuracy > 30 && l.accuracy < 3000) {
+                map.addCircle(
+                    CircleOptions().center(MapUi.point(LatLng(l.lat, l.lng))).radius(l.accuracy.toDouble())
+                        .strokeColor(color).strokeWidth(2f).fillColor(color and 0x00FFFFFF or 0x14000000)
+                )
+            }
         }
-        web.evaluateJavascript("setPeople($people)", null)
+        // Zoom to everyone once; later updates keep the user's own zoom and position.
+        if (!fitted && shown.isNotEmpty()) {
+            fitted = true
+            root.post { MapUi.fit(map, root, shown.map { MapUi.point(LatLng(it.lat, it.lng)) }) }
+        }
     }
 
-    /** Links from the popups: navigate to a driver or call them; anything else stays out of the WebView. */
-    private fun open(uri: Uri): Boolean {
-        val id = uri.getQueryParameter("id")
-        when {
-            uri.scheme == "libreta" && uri.host == "map" -> locations.firstOrNull { it.driverId == id }?.let { showOnMap(this, it) }
-            uri.scheme == "libreta" && uri.host == "call" -> contacts.firstOrNull { it.id == id }?.phone?.let { dial(this, it) }
-            // OpenStreetMap attribution link and the like: the phone's browser.
-            uri.scheme == "https" -> runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
-        }
-        return true
+    private fun showPerson(id: String) {
+        val now = LocalDateTime.now()
+        val location = locations.firstOrNull { it.driverId == id } ?: return
+        val contact = contacts.firstOrNull { it.id == id }
+        val me = id == driverId
+        val builder = MaterialAlertDialogBuilder(this)
+            .setTitle(if (me) "Ty" else contact?.name ?: location.name)
+            .setMessage(location.ageText(now))
+        if (!me) builder.setPositiveButton("Navigovať") { _, _ -> showOnMap(this, location) }
+        val phone = contact?.phone.orEmpty()
+        if (!me && phone.isNotBlank()) builder.setNegativeButton("Zavolať") { _, _ -> dial(this, phone) }
+        else builder.setNegativeButton("Zavrieť", null)
+        builder.show()
     }
 
     companion object {

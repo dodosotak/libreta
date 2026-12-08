@@ -10,6 +10,13 @@ val keystoreProperties = Properties().apply {
     rootProject.file("keystore/keystore.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
 }
 
+// Google Maps key: MAPS_API_KEY in local.properties, otherwise the Firebase project's Android key (the same Cloud
+// project – it needs "Maps SDK for Android" allowed). Maps keys end up in the APK anyway; restrict them to the app.
+val mapsApiKey: String = Properties().apply {
+    rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
+}.getProperty("MAPS_API_KEY")?.takeIf { it.isNotBlank() }
+    ?: Regex(""""current_key"\s*:\s*"([^"]+)"""").find(file("google-services.json").readText())?.groupValues?.get(1).orEmpty()
+
 android {
     namespace = "sk.libreta.app"
     compileSdk {
@@ -20,8 +27,10 @@ android {
         applicationId = "sk.libreta.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 17
-        versionName = "1.16"
+        versionCode = 18
+        versionName = "1.17"
+
+        manifestPlaceholders["mapsApiKey"] = mapsApiKey
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -64,6 +73,8 @@ dependencies {
     implementation(libs.firebase.firestore)
     // Reading the photographed delivery sheet on the phone (model from Google Play services, keeps the APK small).
     implementation(libs.mlkit.text.recognition)
+    // Drivers' map and the route map (Google Maps with the phone's own position).
+    implementation(libs.play.services.maps)
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.junit)

@@ -97,18 +97,12 @@ data class Colleague(val id: String, val name: String, val phone: String, val lo
     val isOwner get() = id == Contact.OWNER
 }
 
-/** Opens the position in the phone's maps (Google Maps, Waze…) with the driver's name as the pin. */
+/** Opens the position in Google Maps (or another map app) with the driver's name as the pin. */
 fun showOnMap(context: Context, location: DriverLocation) {
     val point = "${location.lat},${location.lng}"
-    try {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("geo:$point?q=$point(${Uri.encode(location.name)})")))
-    } catch (_: ActivityNotFoundException) {
-        try {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/maps/search/?api=1&query=$point")))
-        } catch (_: ActivityNotFoundException) {
-            Toast.makeText(context, "V telefóne nie je aplikácia s mapou.", Toast.LENGTH_LONG).show()
-        }
-    }
+    if (MapUi.open(context, Uri.parse("geo:$point?q=$point(${Uri.encode(location.name)})"))) return
+    if (MapUi.open(context, Uri.parse("https://www.google.com/maps/search/?api=1&query=$point"))) return
+    Toast.makeText(context, "V telefóne nie je aplikácia s mapou.", Toast.LENGTH_LONG).show()
 }
 
 /**

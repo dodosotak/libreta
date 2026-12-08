@@ -1,7 +1,6 @@
 package sk.libreta.app
 
 import android.app.DatePickerDialog
-import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.DialogInterface
 import android.content.Intent
@@ -18,6 +17,9 @@ import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
 import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.chip.Chip
+import com.google.android.material.chip.ChipDrawable
+import com.google.android.material.chip.ChipGroup
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.floatingactionbutton.FloatingActionButton
 import java.time.LocalDate
@@ -48,27 +50,18 @@ fun deliveryCounts(deliveries: List<Delivery>): String {
     ).joinToString(" · ")
 }
 
-/** Opens the place in the phone's navigation (Google Maps, Waze…). */
+/** Opens the place in Google Maps (another map app or the browser when the phone has no Google Maps). */
 fun navigateTo(context: Context, place: String) {
-    val geo = Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(place)))
-    try {
-        context.startActivity(geo)
-    } catch (_: ActivityNotFoundException) {
-        try {
-            context.startActivity(
-                Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/maps/search/?api=1&query=" + Uri.encode(place)))
-            )
-        } catch (_: ActivityNotFoundException) {
-            Toast.makeText(context, "V telefóne nie je aplikácia na navigáciu.", Toast.LENGTH_LONG).show()
-        }
-    }
+    if (MapUi.open(context, Uri.parse("geo:0,0?q=" + Uri.encode(place)))) return
+    if (MapUi.open(context, Uri.parse("https://www.google.com/maps/search/?api=1&query=" + Uri.encode(place)))) return
+    Toast.makeText(context, "V telefóne nie je aplikácia na navigáciu.", Toast.LENGTH_LONG).show()
 }
 
 /**
  * The owner adds a delivery for [date] or edits [existing]. "Uložiť a ďalšia" keeps the dialog open for the next one,
  * so a whole morning's list goes in quickly. For an existing delivery the owner can also correct its status.
  */
-fun showDeliveryDialog(context: Context, date: LocalDate, existing: Delivery?) {
+fun showDeliveryDialog(context: Context, date: LocalDate, existing: Delivery?, onAdded: (Delivery) -> Unit = {}) {
     val title = textField(
         context, "Zásielka – obchody (napr. Sinsay, Cropp, Town)",
         InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES, existing?.title.orEmpty(),
@@ -123,12 +116,12 @@ fun showDeliveryDialog(context: Context, date: LocalDate, existing: Delivery?) {
             return false
         }
         title.error = null
-        Repo.saveDelivery(
-            (existing ?: Delivery(date = date, title = t)).copy(
-                title = t.take(200), place = place.value.trim().take(200), note = note.value.trim().take(500),
-                phone = phone.value.trim().take(30),
-            )
+        val saved = (existing ?: Delivery(date = date, title = t)).copy(
+            title = t.take(200), place = place.value.trim().take(200), note = note.value.trim().take(500),
+            phone = phone.value.trim().take(30),
         )
+        Repo.saveDelivery(saved)
+        if (existing == null) onAdded(saved)
         val chosen = status.findViewById<RadioButton>(status.checkedRadioButtonId)?.tag as? DeliveryStatus
         if (existing != null && chosen != null && chosen != existing.status) Repo.setDeliveryStatus(existing, chosen)
         return true
@@ -147,7 +140,10 @@ fun showDeliveryDialog(context: Context, date: LocalDate, existing: Delivery?) {
     }
 }
 
-/** The owner's tab: deliveries of a day; the accountant sees them read-only. */
+/**
+ * The owner's tab: deliveries of a day; the accountant sees them read-only. The owner sees his own ones first
+ * ("Moje") and switches to all, the free ones or one driver's with the chips above the list.
+ */
 class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
 
     private var date: LocalDate = LocalDate.now()
@@ -156,17 +152,25 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
     private lateinit var day: TextView
     private lateinit var counts: TextView
     private lateinit var route: View
+    private lateinit var filters: ChipGroup
     private var drivers = emptyList<Driver>()
+    /** All the day's deliveries; the list shows those matching [filter]. */
+    private var dayItems = emptyList<Delivery>()
+    /** [MINE], [ALL], [FREE] or a driver's id. */
+    private var filter = MINE
 
     /** The owner photographs a delivery sheet and gives the shipments to himself, a driver, or nobody (free). */
     private val scanner = SheetScanner(
         this, host = { requireActivity() as androidx.appcompat.app.AppCompatActivity },
-        workDay = { date }, existing = { adapter.items }, drivers = { drivers },
+        workDay = { date }, existing = { dayItems }, drivers = { drivers },
+        onSaved = { driverId -> reveal(driverId) },
     )
 
     private val adapter = RowAdapter<Delivery> { row, delivery ->
         bindDeliveryRow(row, delivery)
-        if (Session.canEdit(requireContext())) row.itemView.setOnClickListener { showDeliveryDialog(requireContext(), date, delivery) }
+        if (Session.canEdit(requireContext())) row.itemView.setOnClickListener {
+            showDeliveryDialog(requireContext(), date, delivery)
+        }
         else if (delivery.place.isNotBlank()) row.itemView.setOnClickListener { navigateTo(requireContext(), delivery.place) }
         // The owner on his own run: deliver and call right from the list.
         if (delivery.driverId == Delivery.BY_OWNER && delivery.status == DeliveryStatus.IN_PROGRESS && Session.canEdit(requireContext())) {
@@ -190,10 +194,13 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         savedInstanceState?.getString(KEY_DATE)?.let { date = LocalDate.parse(it) }
+        // The accountant drives nothing – all of them.
+        filter = savedInstanceState?.getString(KEY_FILTER) ?: if (Session.canEdit(requireContext())) MINE else ALL
         view.findViewById<RecyclerView>(R.id.list).setup(adapter)
         empty = view.findViewById(R.id.empty)
         day = view.findViewById(R.id.day)
         counts = view.findViewById(R.id.counts)
+        filters = view.findViewById(R.id.filters)
         view.findViewById<View>(R.id.prev).setOnClickListener { showDay(date.minusDays(1)) }
         view.findViewById<View>(R.id.next).setOnClickListener { showDay(date.plusDays(1)) }
         day.setOnClickListener {
@@ -201,7 +208,7 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
         }
         val fab = view.findViewById<FloatingActionButton>(R.id.fab)
         fab.visibility = if (Session.canEdit(requireContext())) View.VISIBLE else View.GONE
-        fab.setOnClickListener { showDeliveryDialog(requireContext(), date, null) }
+        fab.setOnClickListener { showDeliveryDialog(requireContext(), date, null) { reveal(it.driverId) } }
         val copy = view.findViewById<View>(R.id.copy)
         copy.visibility = if (Session.canEdit(requireContext())) View.VISIBLE else View.GONE
         copy.setOnClickListener { pickCopySource() }
@@ -242,7 +249,7 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
                     .show()
                 return@getDeliveries
             }
-            val present = adapter.items.map { it.title.trim().lowercase() to it.place.trim().lowercase() }.toSet()
+            val present = dayItems.map { it.title.trim().lowercase() to it.place.trim().lowercase() }.toSet()
             val already = list.map { (it.title.trim().lowercase() to it.place.trim().lowercase()) in present }
             val checked = already.map { !it }.toBooleanArray()
             val labels = list.mapIndexed { i, d ->
@@ -258,6 +265,7 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
                 val chosen = list.filterIndexed { i, _ -> checked[i] }
                 if (chosen.isEmpty()) return@setOnClickListener
                 Repo.copyDeliveries(chosen, target)
+                reveal(null)
                 Toast.makeText(context, "Skopírované: ${Fmt.count(chosen.size, "zásielka", "zásielky", "zásielok")}", Toast.LENGTH_SHORT).show()
                 dialog.dismiss()
             }
@@ -267,12 +275,63 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString(KEY_DATE, date.toString())
+        outState.putString(KEY_FILTER, filter)
     }
 
     override fun onStart() {
         super.onStart()
         showDay(date)
-        if (Session.canEdit(requireContext())) listeners += Repo.listenDrivers { drivers = it }
+        if (Session.canEdit(requireContext())) listeners += Repo.listenDrivers { drivers = it; render() }
+    }
+
+    private fun matches(d: Delivery, key: String) = when (key) {
+        ALL -> true
+        FREE -> d.status == DeliveryStatus.OPEN
+        MINE -> d.driverId == Delivery.BY_OWNER
+        else -> d.driverId == key
+    }
+
+    /** After adding deliveries for [driverId] (null = free): switches to a view that shows them, if this one doesn't. */
+    private fun reveal(driverId: String?) {
+        if (!isAdded) return
+        val key = when (driverId) {
+            null -> FREE
+            Delivery.BY_OWNER -> MINE
+            else -> driverId
+        }
+        if (filter != ALL && filter != key) {
+            filter = key
+            render()
+        }
+    }
+
+    /** "Moje", "Všetky", "Voľné", then the active drivers and anyone else who has deliveries that day – with counts. */
+    private fun renderFilters() {
+        val context = requireContext()
+        val names = linkedMapOf<String, String>()
+        drivers.filter { it.active }.forEach { names[it.id] = it.name }
+        dayItems.forEach { d ->
+            val id = d.driverId ?: return@forEach
+            if (id != Delivery.BY_OWNER && id !in names) names[id] = drivers.firstOrNull { it.id == id }?.name ?: d.driverName.orEmpty()
+        }
+        if (filter !in names && filter !in listOf(MINE, ALL, FREE)) {
+            names[filter] = drivers.firstOrNull { it.id == filter }?.name ?: "Vodič"
+        }
+        val keys = listOfNotNull(if (Session.canEdit(context)) MINE to "Moje" else null, ALL to "Všetky", FREE to "Voľné") +
+            names.entries.sortedBy { it.value.lowercase() }.map { it.key to it.value }
+        filters.removeAllViews()
+        keys.forEach { (key, label) ->
+            filters.addView(Chip(context).apply {
+                setChipDrawable(ChipDrawable.createFromAttributes(context, null, 0, com.google.android.material.R.style.Widget_MaterialComponents_Chip_Choice))
+                val n = dayItems.count { matches(it, key) }
+                text = if (n > 0) "$label $n" else label
+                isChecked = key == filter
+                setOnClickListener {
+                    filter = key
+                    render()
+                }
+            })
+        }
     }
 
     override fun onResume() {
@@ -294,30 +353,42 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
             today.minusDays(1) -> "Včera, ${date.format(Fmt.DAY)}"
             else -> date.format(Fmt.DAY)
         }
-        adapter.items = emptyList()
+        dayItems = emptyList()
         render()
         listeners["day"] = Repo.listenDeliveries(date) {
-            adapter.items = it
+            dayItems = it
             render()
         }
     }
 
     private fun render() {
+        if (!isAdded || view == null) return
+        renderFilters()
+        adapter.items = dayItems.filter { matches(it, filter) }
         counts.text = deliveryCounts(adapter.items)
         counts.visibility = if (adapter.items.isEmpty()) View.GONE else View.VISIBLE
-        empty.text = if (Session.canEdit(requireContext())) {
-            "Na tento deň nie sú žiadne zásielky.\nPridajte ich tlačidlom + alebo odfoťte nákladný list – vodiči si ich potom rozoberú."
-        } else {
-            "Na tento deň nie sú žiadne zásielky."
+        empty.text = when {
+            dayItems.isNotEmpty() -> when (filter) {
+                MINE -> "Na tento deň nevezete žiadne zásielky.\nOstatné nájdete pod „Všetky“."
+                FREE -> "Žiadne voľné zásielky – všetky už niekto vezie."
+                else -> "V tomto výbere nie sú žiadne zásielky.\nOstatné nájdete pod „Všetky“."
+            }
+            Session.canEdit(requireContext()) ->
+                "Na tento deň nie sú žiadne zásielky.\nPridajte ich tlačidlom + alebo odfoťte nákladný list – vodiči si ich potom rozoberú."
+            else -> "Na tento deň nie sú žiadne zásielky."
         }
         empty.visibility = if (adapter.items.isEmpty()) View.VISIBLE else View.GONE
         route.visibility = if (Session.canEdit(requireContext()) &&
-            adapter.items.any { it.driverId == Delivery.BY_OWNER && it.status == DeliveryStatus.IN_PROGRESS && it.point != null }
+            dayItems.any { it.driverId == Delivery.BY_OWNER && it.status == DeliveryStatus.IN_PROGRESS && it.point != null }
         ) View.VISIBLE else View.GONE
     }
 
     private companion object {
         const val KEY_DATE = "date"
+        const val KEY_FILTER = "filter"
+        const val MINE = "@mine"
+        const val ALL = "@all"
+        const val FREE = "@free"
     }
 }
 

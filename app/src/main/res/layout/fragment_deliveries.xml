@@ -42,6 +42,22 @@
             app:tint="?attr/colorPrimary" />
     </LinearLayout>
 
+    <!-- Whose deliveries the owner sees: his own by default, all, free ones, or one driver's. -->
+    <HorizontalScrollView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:clipToPadding="false"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:scrollbars="none">
+
+        <com.google.android.material.chip.ChipGroup
+            android:id="@+id/filters"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            app:singleLine="true" />
+    </HorizontalScrollView>
+
     <TextView
         android:id="@+id/counts"
         android:layout_width="match_parent"
