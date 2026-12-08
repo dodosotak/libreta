@@ -1580,7 +1580,7 @@ function showOfficeTab(tab) {
   if (officeTab === "month") return renderOffice();
   officeDetail = null;
   $("office-back").hidden = true;
-  $("office-title").textContent = officeTab === "drivers" ? "Vodiči" : "Zásielky";
+  $("office-title").textContent = officeTab === "drivers" ? "Zamestnanci" : "Zásielky";
   if (officeTab === "drivers") renderOfficeDrivers();
   else showOfficeDay(officeDay);
 }
@@ -1706,7 +1706,7 @@ async function editDriver(d) {
     `<label class="field"><span>${label}</span><input name="${name}" value="${escape(value ?? "")}" ${attrs}></label>`;
   const decimalInput = 'inputmode="decimal" autocomplete="off"';
   const opened = dialog({
-    title: d ? "Upraviť vodiča" : "Nový vodič",
+    title: d ? "Upraviť zamestnanca" : "Nový zamestnanec",
     body: field("name", "Meno a priezvisko", d?.name, 'maxlength="80" autocomplete="off"')
       + field("phone", "Telefón", d?.phone, 'type="tel" maxlength="30"')
       + `<span class="choices-title">Typ</span><div class="choices">`
@@ -1778,7 +1778,7 @@ async function editDriver(d) {
       showJoinCode({ ...data, id: ref.id, joinCode: code, linked: false });
     }
   } catch (e) {
-    showError(e.code === "permission-denied" ? new Error("Na zmenu vodičov nemáš oprávnenie.") : e);
+    showError(e.code === "permission-denied" ? new Error("Na zmenu zamestnancov nemáš oprávnenie.") : e);
   }
 }
 
@@ -1790,7 +1790,7 @@ async function showJoinCode(d) {
   const ok = await dialog({
     title: d.name,
     body: `<div class="code-box">${escape(d.joinCode.match(/.{1,4}/g)?.join(" ") || "")}</div>`,
-    message: d.linked ? "✓ Telefón vodiča je prepojený." : "Vodič si otvorí Libretu, zvolí „Som vodič“ a zadá tento kód.",
+    message: d.linked ? "✓ Telefón zamestnanca je prepojený." : "Zamestnanec si otvorí Libretu, zvolí „Som vodič“ a zadá tento kód.",
     ok: "Poslať kód",
   });
   if (!ok) return;
@@ -1798,7 +1798,7 @@ async function showJoinCode(d) {
     navigator.share({ text }).catch(() => {});
   } else {
     await navigator.clipboard?.writeText(text).catch(() => {});
-    dialog({ title: "Skopírované", message: "Text s kódom je v schránke – vlož ho do správy vodičovi." });
+    dialog({ title: "Skopírované", message: "Text s kódom je v schránke – vlož ho do správy zamestnancovi." });
   }
 }
 
