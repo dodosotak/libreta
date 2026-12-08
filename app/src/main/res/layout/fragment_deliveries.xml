@@ -50,19 +50,52 @@
         android:paddingBottom="4dp"
         android:textAppearance="?attr/textAppearanceBody2" />
 
-    <!-- The owner copies another day's list (regular runs) to the shown day. -->
-    <com.google.android.material.button.MaterialButton
-        android:id="@+id/copy"
-        style="?attr/borderlessButtonStyle"
+    <!-- The owner copies another day's list (regular runs) to the shown day; "Moja trasa" when he drives himself. -->
+    <LinearLayout
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="center_horizontal"
-        android:text="Skopírovať zásielky z iného dňa"
-        app:icon="@drawable/ic_package" />
+        android:orientation="horizontal">
 
-    <include
-        layout="@layout/fragment_list"
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/copy"
+            style="?attr/borderlessButtonStyle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Skopírovať z iného dňa"
+            app:icon="@drawable/ic_package" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/route"
+            style="?attr/borderlessButtonStyle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Moja trasa"
+            android:visibility="gone"
+            app:icon="@drawable/ic_map" />
+    </LinearLayout>
+
+    <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1" />
+        android:layout_weight="1">
+
+        <include
+            layout="@layout/fragment_list"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <!-- Photographing a courier's delivery sheet (above the + button). -->
+        <com.google.android.material.floatingactionbutton.FloatingActionButton
+            android:id="@+id/scan"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|end"
+            android:layout_marginEnd="24dp"
+            android:layout_marginBottom="88dp"
+            android:contentDescription="Odfotiť nákladný list"
+            android:visibility="gone"
+            android:src="@drawable/ic_photo_camera"
+            app:fabSize="mini" />
+    </FrameLayout>
 </LinearLayout>

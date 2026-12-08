@@ -38,7 +38,9 @@ class RouteMapActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        driverId = Session.driverId(this) ?: return finish()
+        // A driver sees own deliveries; the owner (office app) the ones he drives himself.
+        driverId = intent.getStringExtra(EXTRA_DRIVER)?.takeIf { it == Session.driverId(this) || Session.canEdit(this) }
+            ?: Session.driverId(this) ?: return finish()
         setContentView(R.layout.activity_list)
         setupScreen(padBottom = true)
         title = "Trasa"
@@ -209,7 +211,11 @@ class RouteMapActivity : AppCompatActivity() {
         /** Destination + 9 waypoints – what Google Maps on a phone accepts. */
         private const val MAX_STOPS = 10
 
-        fun open(context: Context) = context.startActivity(Intent(context, RouteMapActivity::class.java))
+        private const val EXTRA_DRIVER = "driver"
+
+        /** [driverId]: whose deliveries – the driver of this phone, or [Delivery.BY_OWNER] in the office. */
+        fun open(context: Context, driverId: String) =
+            context.startActivity(Intent(context, RouteMapActivity::class.java).putExtra(EXTRA_DRIVER, driverId))
     }
 }
 

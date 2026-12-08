@@ -371,6 +371,10 @@ data class Delivery(
     val point: LatLng? get() = if (lat != null && lng != null) LatLng(lat, lng) else null
 
     companion object {
+        /** [driverId] of deliveries the owner drives himself (scanned in the office app) – not a driver record. */
+        const val BY_OWNER = "owner"
+        const val OWNER_NAME = "Majiteľ"
+
         /** Free ones first, then those on the way, delivered last; otherwise in the owner's order. */
         val BY_STATUS: Comparator<Delivery> = compareBy<Delivery> { it.status.ordinal }.thenBy { it.order }
     }

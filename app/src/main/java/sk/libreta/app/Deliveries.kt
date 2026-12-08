@@ -155,11 +155,37 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
     private lateinit var empty: TextView
     private lateinit var day: TextView
     private lateinit var counts: TextView
+    private lateinit var route: View
+    private var drivers = emptyList<Driver>()
+
+    /** The owner photographs a delivery sheet and gives the shipments to himself, a driver, or nobody (free). */
+    private val scanner = SheetScanner(
+        this, host = { requireActivity() as androidx.appcompat.app.AppCompatActivity },
+        workDay = { date }, existing = { adapter.items }, drivers = { drivers },
+    )
 
     private val adapter = RowAdapter<Delivery> { row, delivery ->
         bindDeliveryRow(row, delivery)
         if (Session.canEdit(requireContext())) row.itemView.setOnClickListener { showDeliveryDialog(requireContext(), date, delivery) }
         else if (delivery.place.isNotBlank()) row.itemView.setOnClickListener { navigateTo(requireContext(), delivery.place) }
+        // The owner on his own run: deliver and call right from the list.
+        if (delivery.driverId == Delivery.BY_OWNER && delivery.status == DeliveryStatus.IN_PROGRESS && Session.canEdit(requireContext())) {
+            row.action.visibility = View.VISIBLE
+            row.action.text = "Doručené"
+            row.action.setOnClickListener {
+                MaterialAlertDialogBuilder(requireContext())
+                    .setTitle("Doručené?")
+                    .setMessage(listOf(delivery.title, delivery.place).filter { it.isNotBlank() }.joinToString("\n"))
+                    .setPositiveButton("Áno, doručené") { _, _ -> Repo.finishDelivery(delivery) }
+                    .setNegativeButton("Zrušiť", null)
+                    .show()
+            }
+            if (delivery.phone.isNotBlank()) {
+                row.action2.visibility = View.VISIBLE
+                row.action2.text = "Zavolať"
+                row.action2.setOnClickListener { dial(requireContext(), delivery.phone) }
+            }
+        }
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
@@ -179,6 +205,11 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
         val copy = view.findViewById<View>(R.id.copy)
         copy.visibility = if (Session.canEdit(requireContext())) View.VISIBLE else View.GONE
         copy.setOnClickListener { pickCopySource() }
+        val scan = view.findViewById<View>(R.id.scan)
+        scan.visibility = if (Session.canEdit(requireContext())) View.VISIBLE else View.GONE
+        scan.setOnClickListener { scanner.start() }
+        route = view.findViewById(R.id.route)
+        route.setOnClickListener { RouteMapActivity.open(requireContext(), Delivery.BY_OWNER) }
     }
 
     /** Which day to copy from – the day before the shown one is offered first. */
@@ -241,6 +272,7 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
     override fun onStart() {
         super.onStart()
         showDay(date)
+        if (Session.canEdit(requireContext())) listeners += Repo.listenDrivers { drivers = it }
     }
 
     override fun onResume() {
@@ -274,11 +306,14 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
         counts.text = deliveryCounts(adapter.items)
         counts.visibility = if (adapter.items.isEmpty()) View.GONE else View.VISIBLE
         empty.text = if (Session.canEdit(requireContext())) {
-            "Na tento deň nie sú žiadne zásielky.\nPridajte ich tlačidlom + – vodiči si ich potom rozoberú."
+            "Na tento deň nie sú žiadne zásielky.\nPridajte ich tlačidlom + alebo odfoťte nákladný list – vodiči si ich potom rozoberú."
         } else {
             "Na tento deň nie sú žiadne zásielky."
         }
         empty.visibility = if (adapter.items.isEmpty()) View.VISIBLE else View.GONE
+        route.visibility = if (Session.canEdit(requireContext()) &&
+            adapter.items.any { it.driverId == Delivery.BY_OWNER && it.status == DeliveryStatus.IN_PROGRESS && it.point != null }
+        ) View.VISIBLE else View.GONE
     }
 
     private companion object {
@@ -301,7 +336,7 @@ class DeliveriesActivity : androidx.appcompat.app.AppCompatActivity() {
     private val listeners = Listeners()
     private lateinit var empty: TextView
     private lateinit var fab: FloatingActionButton
-    private val scanner = SheetScanner(this, driver = { driver }, workDay = { workDay }, existing = { dayList + unfinished })
+    private val scanner = SheetScanner(this, host = { this }, workDay = { workDay }, existing = { dayList + unfinished }, driver = { driver })
 
     private val adapter = RowAdapter<Delivery> { row, delivery ->
         val mine = delivery.driverId == driverId
@@ -401,7 +436,7 @@ class DeliveriesActivity : androidx.appcompat.app.AppCompatActivity() {
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         if (item.itemId == MENU_ROUTE) {
-            RouteMapActivity.open(this)
+            RouteMapActivity.open(this, driverId)
             return true
         }
         return super.onOptionsItemSelected(item)

@@ -553,10 +553,11 @@ object Repo {
     }
 
     /**
-     * The driver's photographed delivery sheet: the shipments become the driver's own deliveries for [date] (already
-     * "on the way", nobody else takes them), in the planned route order. [onDone] gets null or an error text.
+     * A photographed delivery sheet: the shipments become deliveries for [date] in the planned route order. With
+     * [driverId] (a driver, or [Delivery.BY_OWNER]) they are already "on the way" with that driver and nobody else takes
+     * them; without it they are free for the drivers to take. [onDone] gets null or an error text.
      */
-    fun addScannedDeliveries(stops: List<Delivery>, driver: Driver, date: LocalDate, onDone: (String?) -> Unit) {
+    fun addScannedDeliveries(stops: List<Delivery>, driverId: String?, driverName: String?, date: LocalDate, onDone: (String?) -> Unit) {
         val batch = db.batch()
         val now = System.currentTimeMillis()
         stops.forEachIndexed { i, d ->
@@ -565,9 +566,10 @@ object Repo {
                     "date" to date.toString(), "title" to d.title.take(200), "place" to d.place.take(200),
                     "note" to d.note.take(500), "phone" to d.phone.take(30), "lat" to d.lat, "lng" to d.lng,
                     "ref" to d.ref.take(60), "scanned" to true,
-                    "order" to now + i, "status" to DeliveryStatus.IN_PROGRESS.name,
-                    "driverId" to driver.id, "driverName" to driver.name,
-                    "takenAt" to FieldValue.serverTimestamp(), "doneAt" to null,
+                    "order" to now + i,
+                    "status" to (if (driverId == null) DeliveryStatus.OPEN else DeliveryStatus.IN_PROGRESS).name,
+                    "driverId" to driverId, "driverName" to driverName,
+                    "takenAt" to (if (driverId == null) null else FieldValue.serverTimestamp()), "doneAt" to null,
                 )
             )
         }

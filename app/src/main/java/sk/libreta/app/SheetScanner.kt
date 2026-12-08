@@ -11,6 +11,7 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.ActivityResultCaller
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -30,15 +31,27 @@ import java.time.LocalTime
  * on the map, the best route from the driver's position is worked out ([RoutePlanner]) and the shipments become the
  * driver's own deliveries in that order, with the recipients' phone numbers. Then the route opens on the map.
  *
- * Create it as a property of the activity (it registers for the camera's result).
+ * In the office the owner chooses who gets them: the owner going alone ([Delivery.BY_OWNER]), a driver (the route then
+ * starts at the depot), or nobody – free deliveries the drivers take as usual.
+ *
+ * Create it as a property of the activity or fragment ([caller]; it registers for the camera's result).
  */
 class SheetScanner(
-    private val activity: AppCompatActivity,
-    private val driver: () -> Driver?,
+    caller: ActivityResultCaller,
+    private val host: () -> AppCompatActivity,
     private val workDay: () -> LocalDate,
     /** Deliveries already in the list – shipments with the same number are offered unticked. */
     private val existing: () -> List<Delivery>,
+    /** On a driver's phone: that driver, who gets the deliveries. Null in the office. */
+    private val driver: (() -> Driver?)? = null,
+    /** In the office: the drivers to choose from. */
+    private val drivers: () -> List<Driver> = { emptyList() },
 ) {
+    private val activity: AppCompatActivity get() = host()
+
+    /** Who gets the deliveries: [id] null = free ones; [fromHere] = the route starts at this phone's position. */
+    private data class Target(val id: String?, val name: String?, val fromHere: Boolean, val label: String)
+
     /** Shipments read so far (a sheet may have more pages), in the sheet's order. */
     private val found = mutableListOf<ScannedStop>()
     private val chosen = mutableMapOf<String, Boolean>()
@@ -48,14 +61,14 @@ class SheetScanner(
         FileProvider.getUriForFile(activity, "${activity.packageName}.files", file)
     }
 
-    private val takePicture = activity.registerForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+    private val takePicture = caller.registerForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         if (ok) read(photo) else if (found.isNotEmpty()) review()
     }
-    private val pickImage = activity.registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    private val pickImage = caller.registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) read(uri) else if (found.isNotEmpty()) review()
     }
     private var afterPermission: (() -> Unit)? = null
-    private val askLocation = activity.registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+    private val askLocation = caller.registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         afterPermission?.invoke()
         afterPermission = null
     }
@@ -196,8 +209,33 @@ class SheetScanner(
                 return@setOnClickListener
             }
             dialog.dismiss()
-            withLocationPermission { plan(picked) }
+            chooseTarget(picked)
         }
+    }
+
+    /** A driver's own scan goes to the driver; in the office the owner picks: self, a driver, or free for everyone. */
+    private fun chooseTarget(stops: List<ScannedStop>) {
+        val d = driver
+        if (d != null) {
+            val me = d() ?: return
+            val target = Target(me.id, me.name, fromHere = true, label = "Pridať do zásielok")
+            return withLocationPermission { plan(stops, target) }
+        }
+        val active = drivers().filter { it.active }.sortedBy { it.name.lowercase() }
+        val targets = listOf(Target(Delivery.BY_OWNER, Delivery.OWNER_NAME, fromHere = true, label = "Idem sám")) +
+            active.map { Target(it.id, it.name, fromHere = false, label = "Dať vodičovi ${it.name}") } +
+            Target(null, null, fromHere = false, label = "Pridať ako voľné")
+        val labels = listOf("Ja – idem sám (trasa odtiaľto)") +
+            active.map { "${it.name} (trasa od skladu)" } +
+            "Nikomu – voľné, vodiči si ich rozoberú"
+        MaterialAlertDialogBuilder(activity)
+            .setTitle("Komu dať ${Fmt.count(stops.size, "zásielku", "zásielky", "zásielok")}?")
+            .setItems(labels.toTypedArray()) { _, which ->
+                val target = targets[which]
+                if (target.fromHere) withLocationPermission { plan(stops, target) } else plan(stops, target)
+            }
+            .setNegativeButton("Späť") { _, _ -> review() }
+            .show()
     }
 
     private fun edit(index: Int) {
@@ -227,20 +265,32 @@ class SheetScanner(
             .show()
     }
 
-    /** The route starts where the driver is – ask once for the position; without it the route starts at a stop. */
+    /** The route starts where the phone is – ask once for the position; without it the route starts at the depot. */
     private fun withLocationPermission(then: () -> Unit) {
         if (Gps.hasPermission(activity)) return then()
         afterPermission = then
         askLocation.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
     }
 
-    private fun plan(stops: List<ScannedStop>) {
-        val progress = Progress(activity, "Zisťujem, kde ste…")
-        val run = { start: LatLng? ->
+    /** Where the route starts: here (this phone), the depot, or – when neither is found – the first stop. */
+    private enum class Start { HERE, DEPOT, NONE }
+
+    private fun plan(stops: List<ScannedStop>, target: Target) {
+        val act = activity
+        val progress = Progress(act, if (target.fromHere) "Zisťujem, kde ste…" else "Hľadám sklad na mape…")
+        fun ui(block: () -> Unit) = act.runOnUiThread { if (!act.isFinishing && !act.isDestroyed) block() }
+        val run = { here: LatLng? ->
             Thread {
+                val depot = if (here == null) RouteMatrix.geocode(act.applicationContext, DEPOT_STREET, DEPOT_ZIP, DEPOT_CITY)?.point else null
+                val start = here ?: depot
+                val startKind = when {
+                    here != null -> Start.HERE
+                    depot != null -> Start.DEPOT
+                    else -> Start.NONE
+                }
                 val points = stops.mapIndexed { i, s ->
                     ui { progress.text("Hľadám adresy na mape (${i + 1}/${stops.size})…") }
-                    RouteMatrix.geocode(activity.applicationContext, s.street, s.zip, s.city)
+                    RouteMatrix.geocode(act.applicationContext, s.street, s.zip, s.city)
                 }
                 ui { progress.text("Počítam najlepšiu trasu…") }
                 val onMap = stops.indices.filter { points[it] != null }
@@ -254,15 +304,20 @@ class SheetScanner(
                 val missing = stops.indices.filter { points[it] == null }
                 ui {
                     progress.dismiss()
-                    confirm(stops, points, order + missing, missing, start != null)
+                    confirm(stops, points, order + missing, missing, startKind, target)
                 }
             }.start()
         }
-        if (Gps.hasPermission(activity) && Gps.isEnabled(activity)) Gps.current(activity) { run(it?.let { l -> LatLng(l.latitude, l.longitude) }) }
-        else run(null)
+        if (target.fromHere && Gps.hasPermission(act) && Gps.isEnabled(act)) {
+            Gps.current(act) { run(it?.let { l -> LatLng(l.latitude, l.longitude) }) }
+        } else {
+            run(null)
+        }
     }
 
-    private fun confirm(stops: List<ScannedStop>, points: List<RouteMatrix.Found?>, order: List<Int>, missing: List<Int>, fromHere: Boolean) {
+    private fun confirm(
+        stops: List<ScannedStop>, points: List<RouteMatrix.Found?>, order: List<Int>, missing: List<Int>, start: Start, target: Target,
+    ) {
         val lines = order.mapIndexed { n, i ->
             val s = stops[i]
             val mark = when {
@@ -273,7 +328,13 @@ class SheetScanner(
             "${n + 1}. ${s.title}$mark"
         }
         val message = buildString {
-            append(if (fromHere) "Trasa odtiaľto:\n\n" else "Trasa (poloha telefónu nie je známa, začína prvou zastávkou):\n\n")
+            append(
+                when (start) {
+                    Start.HERE -> "Trasa odtiaľto:\n\n"
+                    Start.DEPOT -> "Trasa od skladu ($DEPOT_STREET, $DEPOT_CITY):\n\n"
+                    Start.NONE -> "Trasa (začiatok nie je známy, začína prvou zastávkou):\n\n"
+                }
+            )
             append(lines.joinToString("\n"))
             if (missing.isNotEmpty()) append("\n\nAdresy, ktoré sa nenašli, sú na konci – navigujte k nim podľa adresy.")
         }
@@ -281,14 +342,14 @@ class SheetScanner(
             .setTitle("Najlepšia trasa")
             .setIcon(R.drawable.ic_map)
             .setMessage(message)
-            .setPositiveButton("Pridať do zásielok") { _, _ -> save(stops, points, order) }
+            .setPositiveButton(target.label) { _, _ -> save(stops, points, order, target) }
             .setNegativeButton("Späť") { _, _ -> review() }
             .setCancelable(false)
             .show()
     }
 
-    private fun save(stops: List<ScannedStop>, points: List<RouteMatrix.Found?>, order: List<Int>) {
-        val d = driver() ?: return
+    private fun save(stops: List<ScannedStop>, points: List<RouteMatrix.Found?>, order: List<Int>, target: Target) {
+        val act = activity
         val deliveries = order.map { i ->
             val s = stops[i]
             Delivery(
@@ -297,23 +358,36 @@ class SheetScanner(
                 phone = s.phone, lat = points[i]?.point?.lat, lng = points[i]?.point?.lng, ref = s.ref, scanned = true,
             )
         }
-        val progress = Progress(activity, "Ukladám…")
-        Repo.addScannedDeliveries(deliveries, d, workDay()) { error ->
+        val progress = Progress(act, "Ukladám…")
+        Repo.addScannedDeliveries(deliveries, target.id, target.name, workDay()) { error ->
             progress.dismiss()
-            if (activity.isFinishing || activity.isDestroyed) return@addScannedDeliveries
+            if (act.isFinishing || act.isDestroyed) return@addScannedDeliveries
             if (error != null) {
-                MaterialAlertDialogBuilder(activity).setMessage(error).setPositiveButton("OK", null).show()
+                MaterialAlertDialogBuilder(act).setMessage(error).setPositiveButton("OK", null).show()
                 return@addScannedDeliveries
             }
             found.clear()
             chosen.clear()
-            Toast.makeText(activity, "Pridané: ${Fmt.count(deliveries.size, "zásielka", "zásielky", "zásielok")}", Toast.LENGTH_SHORT).show()
-            RouteMapActivity.open(activity)
+            val count = Fmt.count(deliveries.size, "zásielka", "zásielky", "zásielok")
+            Toast.makeText(
+                act,
+                when {
+                    target.id == null -> "Pridané ako voľné: $count"
+                    target.fromHere -> "Pridané: $count"
+                    else -> "${target.name} dostal $count aj s trasou"
+                },
+                Toast.LENGTH_LONG,
+            ).show()
+            // The route opens for whoever drives it on this phone.
+            if (target.fromHere && target.id != null) RouteMapActivity.open(act, target.id)
         }
     }
 
-    private fun ui(block: () -> Unit) = activity.runOnUiThread {
-        if (!activity.isFinishing && !activity.isDestroyed) block()
+    private companion object {
+        /** Where the IKEA runs are loaded (the sheet's sender) – the start of a route planned for another driver. */
+        const val DEPOT_STREET = "Vodomeračská 1"
+        const val DEPOT_ZIP = "040 11"
+        const val DEPOT_CITY = "Košice"
     }
 
     private fun dp(value: Int) = (value * activity.resources.displayMetrics.density).toInt()
