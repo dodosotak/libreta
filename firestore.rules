@@ -242,7 +242,8 @@ service cloud.firestore {
         }
 
         allow create: if isDriver() && driver().active == true
-          && request.resource.data.keys().hasOnly(['start', 'end', 'breakMin', 'note', 'startLoggedAt', 'vehicle', 'kmStart'])
+          && request.resource.data.keys().hasOnly(['start', 'end', 'breakMin', 'note', 'startLoggedAt', 'vehicle', 'kmStart', 'night'])
+          && (request.resource.data.get('night', null) == null || request.resource.data.night is bool)
           && (startIsId() || (request.resource.data.start is string && request.resource.data.start.matches(shiftId + 'T[0-9]{2}:[0-9]{2}')))
           && isOpen(request.resource.data.start)
           && request.resource.data.end == null
@@ -252,7 +253,8 @@ service cloud.firestore {
         // A past shift the driver forgot to start, added afterwards with its end (not on a future day).
         // Overlaps with other shifts are checked by the app – rules can't query.
         allow create: if isDriver() && driver().active == true
-          && request.resource.data.keys().hasOnly(['start', 'end', 'breakMin', 'note', 'vehicle', 'kmStart', 'kmEnd', 'enteredAt'])
+          && request.resource.data.keys().hasOnly(['start', 'end', 'breakMin', 'note', 'vehicle', 'kmStart', 'kmEnd', 'enteredAt', 'night'])
+          && (request.resource.data.get('night', null) == null || request.resource.data.night is bool)
           && startIsId()
           && isOpen(request.resource.data.start)
           && timestamp.date(int(shiftId[0:4]), int(shiftId[5:7]), int(shiftId[8:10])) <= request.time

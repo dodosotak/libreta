@@ -168,12 +168,15 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
 
     private val adapter = RowAdapter<Delivery> { row, delivery ->
         bindDeliveryRow(row, delivery)
-        if (Session.canEdit(requireContext())) row.itemView.setOnClickListener {
-            showDeliveryDialog(requireContext(), date, delivery)
+        val onMyWay = Session.canEdit(requireContext()) && delivery.status == DeliveryStatus.IN_PROGRESS &&
+            delivery.driverId in Session.ownerDeliveryIds(requireContext())
+        when {
+            onMyWay -> row.itemView.setOnClickListener { showMine(delivery) }
+            Session.canEdit(requireContext()) -> row.itemView.setOnClickListener { showDeliveryDialog(requireContext(), date, delivery) }
+            delivery.place.isNotBlank() -> row.itemView.setOnClickListener { navigateTo(requireContext(), delivery.place) }
         }
-        else if (delivery.place.isNotBlank()) row.itemView.setOnClickListener { navigateTo(requireContext(), delivery.place) }
         // The owner on his own run: deliver and call right from the list.
-        if (delivery.driverId == Delivery.BY_OWNER && delivery.status == DeliveryStatus.IN_PROGRESS && Session.canEdit(requireContext())) {
+        if (onMyWay) {
             row.action.visibility = View.VISIBLE
             row.action.text = "Doručené"
             row.action.setOnClickListener {
@@ -190,6 +193,30 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
                 row.action2.setOnClickListener { dial(requireContext(), delivery.phone) }
             }
         }
+    }
+
+    /** The owner's own delivery on the way: where to go first, editing second. */
+    private fun showMine(delivery: Delivery) {
+        val context = requireContext()
+        val builder = MaterialAlertDialogBuilder(context)
+            .setTitle(delivery.title)
+            .setIcon(R.drawable.ic_package)
+            .setMessage(
+                listOfNotNull(
+                    delivery.place.ifBlank { null }?.let { "📍 $it" },
+                    delivery.phone.ifBlank { null }?.let { "📞 $it" },
+                    delivery.note.ifBlank { null },
+                    delivery.statusText,
+                ).joinToString("\n\n")
+            )
+            .setNeutralButton("Upraviť") { _, _ -> showDeliveryDialog(context, date, delivery) }
+        if (delivery.place.isNotBlank() || delivery.point != null) builder.setPositiveButton("Navigovať") { _, _ ->
+            val point = delivery.point
+            navigateTo(context, if (point != null) "${point.lat},${point.lng}" else delivery.place)
+        }
+        if (delivery.phone.isNotBlank()) builder.setNegativeButton("Zavolať") { _, _ -> dial(context, delivery.phone) }
+        else builder.setNegativeButton("Zavrieť", null)
+        builder.show()
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
@@ -287,7 +314,7 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
     private fun matches(d: Delivery, key: String) = when (key) {
         ALL -> true
         FREE -> d.status == DeliveryStatus.OPEN
-        MINE -> d.driverId == Delivery.BY_OWNER
+        MINE -> d.driverId in Session.ownerDeliveryIds(requireContext())
         else -> d.driverId == key
     }
 
@@ -296,7 +323,7 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
         if (!isAdded) return
         val key = when (driverId) {
             null -> FREE
-            Delivery.BY_OWNER -> MINE
+            in Session.ownerDeliveryIds(requireContext()) -> MINE
             else -> driverId
         }
         if (filter != ALL && filter != key) {
@@ -309,10 +336,13 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
     private fun renderFilters() {
         val context = requireContext()
         val names = linkedMapOf<String, String>()
-        drivers.filter { it.active }.forEach { names[it.id] = it.name }
+        // The owner's own driver record is part of "Moje", not a chip of its own.
+        val own = Session.ownerDeliveryIds(context)
+        if (filter in own) filter = MINE
+        drivers.filter { it.active && it.id !in own }.forEach { names[it.id] = it.name }
         dayItems.forEach { d ->
             val id = d.driverId ?: return@forEach
-            if (id != Delivery.BY_OWNER && id !in names) names[id] = drivers.firstOrNull { it.id == id }?.name ?: d.driverName.orEmpty()
+            if (id !in own && id !in names) names[id] = drivers.firstOrNull { it.id == id }?.name ?: d.driverName.orEmpty()
         }
         if (filter !in names && filter !in listOf(MINE, ALL, FREE)) {
             names[filter] = drivers.firstOrNull { it.id == filter }?.name ?: "Vodič"
@@ -369,7 +399,8 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
         counts.visibility = if (adapter.items.isEmpty()) View.GONE else View.VISIBLE
         empty.text = when {
             dayItems.isNotEmpty() -> when (filter) {
-                MINE -> "Na tento deň nevezete žiadne zásielky.\nOstatné nájdete pod „Všetky“."
+                MINE -> "Na tento deň nevezete žiadne zásielky.\nOstatné nájdete pod „Všetky“." +
+                    if (Session.ownDriverId(requireContext()) == null) "\n\nJazdíte aj ako vodič? V menu zvoľte „Som aj vodič…“." else ""
                 FREE -> "Žiadne voľné zásielky – všetky už niekto vezie."
                 else -> "V tomto výbere nie sú žiadne zásielky.\nOstatné nájdete pod „Všetky“."
             }
@@ -379,7 +410,7 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
         }
         empty.visibility = if (adapter.items.isEmpty()) View.VISIBLE else View.GONE
         route.visibility = if (Session.canEdit(requireContext()) &&
-            dayItems.any { it.driverId == Delivery.BY_OWNER && it.status == DeliveryStatus.IN_PROGRESS && it.point != null }
+            dayItems.any { matches(it, MINE) && it.status == DeliveryStatus.IN_PROGRESS && it.point != null }
         ) View.VISIBLE else View.GONE
     }
 

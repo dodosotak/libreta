@@ -126,7 +126,7 @@ class DriverActivity : AppCompatActivity() {
         button.setOnClickListener {
             val shift = open
             if (shift == null) {
-                showStartShiftDialog(this, vehicles) { vehicle, km -> Repo.startShift(driverId, byDriver = true, vehicle, km) }
+                showStartShiftDialog(this, vehicles) { vehicle, km, night -> Repo.startShift(driverId, byDriver = true, vehicle, km, night) }
             }
             else showEndShiftDialog(this, "Ukončiť smenu", shift, byDriver = true)
         }
@@ -242,7 +242,8 @@ class DriverActivity : AppCompatActivity() {
                 button.isEnabled = true
             }
             else -> {
-                status.text = "Na smene ${Fmt.hm(shift.minutesSoFar(LocalDateTime.now()))} h"
+                status.text = "Na smene ${Fmt.hm(shift.minutesSoFar(LocalDateTime.now()))} h" +
+                    when (shift.night) { true -> " · nočná"; false -> " · denná"; null -> "" }
                 since.text = if (shift.start.toLocalDate() == LocalDate.now()) "od ${shift.start.format(Fmt.TIME)}"
                 else "od ${shift.start.format(Fmt.DATE)} ${shift.start.format(Fmt.TIME)}"
                 showButton(start = false)

@@ -45,6 +45,14 @@
                 app:icon="@drawable/ic_stop" />
         </LinearLayout>
 
+        <!-- Day or night shift (Dialogs.showShiftDialog adds the choice). -->
+        <FrameLayout
+            android:id="@+id/shift_type"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp" />
+
         <com.google.android.material.button.MaterialButton
             android:id="@+id/vehicle"
             style="?attr/materialButtonOutlinedStyle"

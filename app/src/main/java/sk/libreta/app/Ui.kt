@@ -106,7 +106,8 @@ fun bindShiftRow(row: RowHolder, shift: Shift, office: Boolean) {
         if (end != null && end.toLocalDate() != shift.start.toLocalDate()) "do ${end.format(Fmt.DATE)}" else null,
         shift.vehicle.ifBlank { null }?.let { v -> shift.km?.let { "$v · $it km" } ?: v },
         if (office) surchargeLine(Payroll.clockSurcharges(shift)) else null,
-        if (office) (if (Payroll.isNightShift(shift)) "nočná smena" else null) else null,
+        // The office sees it for every shift (pay); the driver for those where he chose it.
+        if (office || shift.night != null) (if (Payroll.isNightShift(shift)) "🌙 nočná" else "☀ denná") else null,
         shift.note.ifBlank { null },
         shift.enteredAt?.let { if (office) "✎ doplnil vodič ${it.format(Fmt.DATE)}" else "✎ doplnená dodatočne" },
         if (office && shift.loggedLate) "⚠ v telefóne zapísané o " + listOfNotNull(shift.startLoggedAt, shift.endLoggedAt)

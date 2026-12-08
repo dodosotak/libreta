@@ -50,7 +50,7 @@ class TodayFragment : Fragment(R.layout.fragment_list) {
             row.value.text = ""
             row.action.text = "Začať"
             row.action.setOnClickListener {
-                showStartShiftDialog(requireContext(), vehicles) { vehicle, km -> Repo.startShift(driver.id, byDriver = false, vehicle, km) }
+                showStartShiftDialog(requireContext(), vehicles) { vehicle, km, night -> Repo.startShift(driver.id, byDriver = false, vehicle, km, night) }
             }
         } else {
             val now = LocalDateTime.now()

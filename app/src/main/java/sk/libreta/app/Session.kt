@@ -23,6 +23,19 @@ object Session {
 
     fun driverId(context: Context): String? = prefs(context).getString("driverId", null)
 
+    /**
+     * In the office: the owner's own driver record, when he also drives as a driver (e.g. with "Beriem" on another phone).
+     * Its deliveries count as his ("Moje", "Moja trasa"). Kept on this phone only.
+     */
+    fun ownDriverId(context: Context): String? = prefs(context).getString("ownDriverId", null)
+
+    fun setOwnDriverId(context: Context, id: String?) {
+        prefs(context).edit().putString("ownDriverId", id).apply()
+    }
+
+    /** The driverIds of the owner's own deliveries: [Delivery.BY_OWNER] and his driver record, if any. */
+    fun ownerDeliveryIds(context: Context): Set<String> = setOfNotNull(Delivery.BY_OWNER, ownDriverId(context))
+
     fun save(context: Context, role: String, driverId: String? = null) {
         prefs(context).edit().putString("role", role).putString("driverId", driverId).apply()
     }

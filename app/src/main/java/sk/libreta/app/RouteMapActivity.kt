@@ -30,6 +30,8 @@ import java.util.Locale
 class RouteMapActivity : AppCompatActivity() {
 
     private lateinit var driverId: String
+    /** Whose deliveries are on the route: the driver, or in the office the owner's own ones (also his driver record). */
+    private lateinit var driverIds: Set<String>
     private lateinit var root: FrameLayout
     private lateinit var info: TextView
     private lateinit var bar: View
@@ -48,6 +50,7 @@ class RouteMapActivity : AppCompatActivity() {
         // A driver sees own deliveries; the owner (office app) the ones he drives himself.
         driverId = intent.getStringExtra(EXTRA_DRIVER)?.takeIf { it == Session.driverId(this) || Session.canEdit(this) }
             ?: Session.driverId(this) ?: return finish()
+        driverIds = if (driverId == Delivery.BY_OWNER && Session.canEdit(this)) Session.ownerDeliveryIds(this) else setOf(driverId)
         setContentView(R.layout.activity_list)
         setupScreen(padBottom = true)
         title = "Trasa"
@@ -101,7 +104,7 @@ class RouteMapActivity : AppCompatActivity() {
         super.onStart()
         Session.showErrors(this)
         listeners += Repo.listenUnfinishedDeliveries { all ->
-            val mine = all.filter { it.driverId == driverId && it.status == DeliveryStatus.IN_PROGRESS }
+            val mine = all.filter { it.driverId in driverIds && it.status == DeliveryStatus.IN_PROGRESS }
                 .sortedWith(compareBy<Delivery> { it.order }.thenBy { it.date })
             route = mine.filter { it.point != null }
             withoutPoint = mine.filter { it.point == null }

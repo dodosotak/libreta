@@ -112,10 +112,35 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * The owner who also drives with a driver record (another phone, "Beriem"): its deliveries then count as his in
+     * the Zásielky tab ("Moje", "Moja trasa").
+     */
+    private fun showOwnDriverDialog() {
+        val once = Listeners()
+        once += Repo.listenDrivers { list ->
+            once.clear()
+            val active = list.filter { it.active }
+            val current = Session.ownDriverId(this)
+            val labels = (active.map { it.name } + "Nie, nejazdím ako vodič").toTypedArray()
+            var chosen = active.indexOfFirst { it.id == current }.let { if (it < 0) active.size else it }
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Som aj vodič")
+                .setSingleChoiceItems(labels, chosen) { _, which -> chosen = which }
+                .setPositiveButton("Uložiť") { _, _ ->
+                    Session.setOwnDriverId(this, active.getOrNull(chosen)?.id)
+                    recreate()
+                }
+                .setNegativeButton("Zrušiť", null)
+                .show()
+        }
+    }
+
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         if (Session.canEdit(this)) {
             menu.add(Menu.NONE, MENU_LOCATIONS, Menu.NONE, "Polohy vodičov")
             menu.add(Menu.NONE, MENU_OWNER_PHONE, Menu.NONE, "Moje číslo pre vodičov")
+            menu.add(Menu.NONE, MENU_OWN_DRIVER, Menu.NONE, "Som aj vodič…")
             menu.add(Menu.NONE, MENU_VEHICLES, Menu.NONE, "Vozidlá")
             menu.add(Menu.NONE, MENU_ACCOUNTANTS, Menu.NONE, "Účtovníčka")
         }
@@ -127,6 +152,7 @@ class MainActivity : AppCompatActivity() {
         when (item.itemId) {
             MENU_LOCATIONS -> LocationsActivity.openForOffice(this)
             MENU_OWNER_PHONE -> showOwnerPhoneDialog()
+            MENU_OWN_DRIVER -> showOwnDriverDialog()
             MENU_VEHICLES -> startActivity(Intent(this, VehiclesActivity::class.java))
             MENU_ACCOUNTANTS -> startActivity(Intent(this, AccountantsActivity::class.java))
             else -> Session.signOut(this)
@@ -140,5 +166,6 @@ class MainActivity : AppCompatActivity() {
         const val MENU_SIGN_OUT = 3
         const val MENU_LOCATIONS = 4
         const val MENU_OWNER_PHONE = 5
+        const val MENU_OWN_DRIVER = 6
     }
 }

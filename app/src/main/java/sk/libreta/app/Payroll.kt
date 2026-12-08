@@ -29,7 +29,7 @@ object Payroll {
     const val SHIFT_MINUTES = 8 * 60L
     private val NIGHT_START: LocalTime = LocalTime.of(22, 0)
     private val NIGHT_END: LocalTime = LocalTime.of(6, 0)
-    /** The owner's pay rule (not the Labour Code): a shift started 5:00–16:59 is a day shift, 17:00–4:59 a night shift. */
+    /** Shifts from before the driver chose day/night: started 5:00–16:59 = day shift, 17:00–4:59 = night shift. */
     val DAY_SHIFT_START: LocalTime = LocalTime.of(5, 0)
     val NIGHT_SHIFT_START: LocalTime = LocalTime.of(17, 0)
 
@@ -83,12 +83,14 @@ object Payroll {
     }
 
     /**
-     * The owner's own rule (not the Labour Code night work 22:00–6:00): the start decides the whole shift.
-     * Started 5:00–16:59 = day shift (fixed day rate, however long and even if it ends in the evening),
-     * started 17:00–4:59 = night shift (every hour at the night rate).
+     * The owner's own rule (not the Labour Code night work 22:00–6:00): the driver chooses a day or night shift when
+     * starting it (the owner may correct it). Day shift = fixed day rate, however long; night shift = every hour at the
+     * night rate. Older shifts without a choice: the start decides ([guessNight]).
      */
-    fun isNightShift(shift: Shift): Boolean =
-        shift.start.toLocalTime().let { it >= NIGHT_SHIFT_START || it < DAY_SHIFT_START }
+    fun isNightShift(shift: Shift): Boolean = shift.night ?: guessNight(shift.start.toLocalTime())
+
+    /** The old rule by the start time – also the pre-selected choice in the owner's shift form. */
+    fun guessNight(start: LocalTime): Boolean = start >= NIGHT_SHIFT_START || start < DAY_SHIFT_START
 
     /** All worked minutes of a night shift ([isNightShift]), paid to employees at [Driver.nightRate]; 0 for a day shift. */
     fun nightShiftMinutes(shift: Shift): Long = if (isNightShift(shift)) shift.workedMinutes else 0

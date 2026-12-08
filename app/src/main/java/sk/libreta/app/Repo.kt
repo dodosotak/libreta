@@ -388,11 +388,12 @@ object Repo {
      * the start button is offered only while no shift is running, so a driver may have several shifts a day.
      * Older app versions stored it under the date ("2026-10-19") – both kinds are read the same.
      */
-    fun startShift(driverId: String, byDriver: Boolean, vehicle: String = "", kmStart: Int? = null) {
+    fun startShift(driverId: String, byDriver: Boolean, vehicle: String = "", kmStart: Int? = null, night: Boolean? = null) {
         val start = now()
         val data = hashMapOf<String, Any?>(
             "start" to start.format(TIME), "end" to null, "breakMin" to 0, "note" to "", "vehicle" to vehicle, "kmStart" to kmStart,
         )
+        if (night != null) data["night"] = night
         val task = if (byDriver) {
             data["startLoggedAt"] = FieldValue.serverTimestamp()
             shiftsOf(driverId).document(start.format(TIME)).set(data)
@@ -445,6 +446,7 @@ object Repo {
             "kmEnd" to shift.kmEnd,
             "enteredAt" to FieldValue.serverTimestamp(),
         )
+        if (shift.night != null) data["night"] = shift.night
         ref.set(data).addOnFailureListener {
             report(Exception("Smenu sa nepodarilo uložiť – mesiac je možno už uzavretý. Ozvi sa majiteľovi.", it))
         }
@@ -461,6 +463,7 @@ object Repo {
             "kmStart" to shift.kmStart,
             "kmEnd" to shift.kmEnd,
         )
+        if (shift.night != null) data["night"] = shift.night
         val task = if (original == null) {
             shiftsOf(shift.driverId).add(data)
         } else {
@@ -790,6 +793,7 @@ object Repo {
         kmStart = doc.getLong("kmStart")?.toInt(),
         kmEnd = doc.getLong("kmEnd")?.toInt(),
         enteredAt = doc.getTimestamp("enteredAt")?.toLocal(),
+        night = doc.getBoolean("night"),
     )
 
     private fun Timestamp.toLocal(): LocalDateTime = toDate().toInstant().atZone(ZoneId.systemDefault()).toLocalDateTime()

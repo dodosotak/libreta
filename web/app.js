@@ -159,7 +159,7 @@ const shiftOf = (snap) => {
   return {
     id: snap.id, start, end, note: s.note || "", vehicle: s.vehicle || "",
     kmStart: s.kmStart ?? null, kmEnd: s.kmEnd ?? null, addedLater: !!s.enteredAt,
-    worked: end ? Math.max(0, total) : 0,
+    worked: end ? Math.max(0, total) : 0, night: typeof s.night === "boolean" ? s.night : null,
   };
 };
 
@@ -344,7 +344,8 @@ function render() {
       + ` · lekár ${hoursText(doctorLeft("DOCTOR", now.getFullYear()))} h`;
   $("overdue").hidden = !(open && minutesBetween(open.start, now) >= OVERDUE_MINUTES);
   if (open) {
-    $("status").textContent = `Na smene ${hm(minutesBetween(open.start, now))} h`;
+    $("status").textContent = `Na smene ${hm(minutesBetween(open.start, now))} h`
+      + (open.night === true ? " · nočná" : open.night === false ? " · denná" : "");
     const today = dateKey(open.start) === dateKey(now);
     $("since").textContent = `od ${today ? "" : `${open.start.getDate()}.${open.start.getMonth() + 1}. `}${hhmm(open.start)}`
       + (open.vehicle ? ` · ${open.vehicle}` : "");
@@ -370,25 +371,35 @@ setInterval(render, 30000);
 
 $("shift-button").addEventListener("click", () => (open ? endShift() : startShift()));
 
+/** Day or night shift – nothing pre-selected, the driver has to choose (like the Android app). */
+const shiftTypeChoice = (night = null) =>
+  `<span class="choices-title">Aká je to smena?</span><div class="choices">`
+  + [["day", "☀ Denná", false], ["night", "🌙 Nočná", true]]
+    .map(([value, label, isNight]) => `<label class="choice"><input type="radio" name="type" value="${value}" ${night === isNight ? "checked" : ""}>${label}</label>`)
+    .join("")
+  + `</div>`;
+
+const chosenNight = (data) => (data.get("type") === "night" ? true : data.get("type") === "day" ? false : null);
+
 async function startShift() {
-  let vehicle = "";
-  let kmStart = null;
-  if (vehicles.length) {
-    const choices = [...vehicles.map((v) => v.plate + (v.name ? ` · ${v.name}` : "")), "Bez vozidla"];
-    const result = await dialog({
-      title: "Ktorým vozidlom ideš?",
-      body: `<div class="choices">${choices.map((c, i) => `<label class="choice"><input type="radio" name="vehicle" value="${i}" ${i === 0 ? "checked" : ""}>${escape(c)}</label>`).join("")}</div>
-        <label class="field"><span>Stav tachometra (km) – nepovinné</span><input name="km" inputmode="numeric" pattern="[0-9]*"></label>`,
-      ok: "Začať smenu",
-    });
-    if (!result) return;
-    vehicle = vehicles[Number(result.get("vehicle"))]?.plate || "";
-    kmStart = toInt(result.get("km"));
-  }
+  const choices = [...vehicles.map((v) => v.plate + (v.name ? ` · ${v.name}` : "")), "Bez vozidla"];
+  const result = await dialog({
+    title: "Začať smenu",
+    body: shiftTypeChoice()
+      + (vehicles.length
+        ? `<span class="choices-title">Ktorým vozidlom ideš?</span><div class="choices">${choices.map((c, i) => `<label class="choice"><input type="radio" name="vehicle" value="${i}" ${i === 0 ? "checked" : ""}>${escape(c)}</label>`).join("")}</div>
+        <label class="field"><span>Stav tachometra (km) – nepovinné</span><input name="km" inputmode="numeric" pattern="[0-9]*"></label>`
+        : ""),
+    ok: "Začať smenu",
+    validate: (data) => (chosenNight(data) == null ? "Vyber, či je to denná alebo nočná smena." : null),
+  });
+  if (!result) return;
+  const vehicle = vehicles[Number(result.get("vehicle"))]?.plate || "";
+  const kmStart = toInt(result.get("km"));
   const now = new Date();
   // Stored under its start, so a driver may have several shifts a day (older versions used the date).
   setDoc(doc(shiftsRef(), timeKey(now)), {
-    start: timeKey(now), end: null, breakMin: 0, note: "", vehicle, kmStart, startLoggedAt: serverTimestamp(),
+    start: timeKey(now), end: null, breakMin: 0, note: "", vehicle, kmStart, night: chosenNight(result), startLoggedAt: serverTimestamp(),
   }).catch(showError);
 }
 
@@ -441,7 +452,7 @@ async function addPastShift() {
       <div class="field-row">
         <label class="field"><span>Od</span><input name="start" type="time" required value="06:00"></label>
         <label class="field"><span>Do</span><input name="end" type="time" required value="14:00"></label>
-      </div>`
+      </div>` + shiftTypeChoice()
       + (plates.length ? `<label class="field"><span>Vozidlo</span><select name="vehicle"><option value="">Bez vozidla</option>${plates.map((p) => `<option>${escape(p)}</option>`).join("")}</select></label>
       <div class="field-row">
         <label class="field"><span>Km začiatok</span><input name="kmStart" inputmode="numeric" pattern="[0-9]*"></label>
@@ -452,6 +463,7 @@ async function addPastShift() {
     validate: (data) => {
       const s = build(data);
       if (!s) return "Vyplň deň a časy.";
+      if (chosenNight(data) == null) return "Vyber, či to bola denná alebo nočná smena.";
       if (dateKey(s.start) > dateKey(new Date())) return "Smenu v budúcnosti nemôžeš doplniť.";
       if (s.end > new Date()) return "Smena ešte neskončila – dnešnú začni tlačidlom Začať smenu.";
       if (minutesBetween(s.start, s.end) <= 0) return "Skontroluj časy – odpracovaný čas musí byť väčší ako 0.";
@@ -480,7 +492,7 @@ async function addPastShift() {
   setDoc(doc(shiftsRef(), timeKey(s.start)), {
     start: timeKey(s.start), end: timeKey(s.end), breakMin: 0, note: String(result.get("note") || "").trim().slice(0, 200),
     vehicle: String(result.get("vehicle") || ""), kmStart: toInt(result.get("kmStart")), kmEnd: toInt(result.get("kmEnd")),
-    enteredAt: serverTimestamp(),
+    night: chosenNight(result), enteredAt: serverTimestamp(),
   }).catch(() => showError(new Error("Smenu sa nepodarilo uložiť – mesiac je možno už uzavretý. Ozvi sa majiteľovi.")));
 }
 
@@ -879,6 +891,7 @@ function renderMonth() {
 function shiftRow(s) {
   const sub = [
     s.end ? null : "prebieha",
+    s.night === true ? "🌙 nočná" : s.night === false ? "☀ denná" : null,
     s.vehicle ? s.vehicle + (s.kmStart != null && s.kmEnd != null ? ` · ${s.kmEnd - s.kmStart} km` : "") : null,
     s.note || null,
     s.addedLater ? "✎ doplnená dodatočne" : null,

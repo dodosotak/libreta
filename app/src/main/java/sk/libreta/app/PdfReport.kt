@@ -158,7 +158,7 @@ object PdfReport {
 
         w.gap(12f)
         w.text("Hodiny sú v desatinnom tvare. Fond = pracovné dni × úväzok / 5, dovolenka v hodinách = dni × úväzok / 5, " +
-            "nadčas = práca nad 8 h v jednej smene, nočná = smeny začaté od 17:00 do 5:00 (vlastná sadzba firmy). " +
+            "nadčas = práca nad 8 h v jednej smene, nočná = smeny, ktoré vodič označil ako nočné (vlastná sadzba firmy). " +
             "Lekár / sprevádzanie rodinného príslušníka v hodinách (nárok ${Doctor.DAYS_PER_YEAR} dní ročne na každé).", w.small)
         w.text("Zostatok dovolenky k ${month.atEndOfMonth().format(Fmt.DATE)} vrátane čerpania v tomto mesiaci. " +
             "Vytvorené v aplikácii Libreta ${LocalDate.now().format(Fmt.DATE)}", w.small)

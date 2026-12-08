@@ -11,7 +11,7 @@ data class DriverSummary(
     val surcharges: Surcharges = Surcharges(),
     /** Worked minutes of the night shifts ([Payroll.nightShiftMinutes]). */
     val nightShiftMinutes: Long = 0,
-    /** Days with a day shift (started 5:00–16:59), each paid with the employee's fixed day rate. */
+    /** Days with a day shift ([Payroll.isNightShift]), each paid with the employee's fixed day rate. */
     val dayShifts: Int = 0,
     /** Working days of each absence type in the month (absences entered in hours not included). */
     val absenceDays: Map<AbsenceType, Int> = emptyMap(),
@@ -27,7 +27,7 @@ data class DriverSummary(
 
     /**
      * Part-time worker: all hours at the hourly rate. Employee: the fixed day rate for each day with a day shift
-     * (however many hours), plus every hour of night shifts (started 17:00–4:59) at the night rate.
+     * (however many hours), plus every hour of night shifts (the driver's choice) at the night rate.
      */
     val amount: Double
         get() {

@@ -8,14 +8,17 @@ import android.content.Intent
 import android.text.InputType
 import android.view.LayoutInflater
 import android.view.View
+import android.view.ViewGroup
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 import androidx.core.widget.doAfterTextChanged
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.textfield.TextInputLayout
@@ -58,8 +61,8 @@ fun showDriverDialog(context: Context, existing: Driver?) {
         rateLayout.suffixText = if (employee) "€" else "€/h"
         nightRateLayout.visibility = if (employee) View.VISIBLE else View.GONE
         rateHint.text = if (employee) {
-            "Smena začatá od 5:00 do 17:00 je denná – pevná suma za deň, bez ohľadu na počet hodín. " +
-                "Smena začatá od 17:00 do 5:00 je nočná – každá hodina nočnou sadzbou."
+            "Vodič pri začatí smeny vyberie, či je denná alebo nočná. Denná – pevná suma za deň, bez ohľadu na počet hodín. " +
+                "Nočná – každá hodina nočnou sadzbou."
         } else {
             "Všetky hodiny brigádnika sa platia hodinovou sadzbou."
         }
@@ -218,22 +221,52 @@ fun showJoinCodeDialog(context: Context, driver: Driver) {
 }
 
 /** Lets the driver pick the vehicle and its odometer when starting a shift. */
-fun showStartShiftDialog(context: Context, vehicles: List<Vehicle>, onStart: (vehicle: String, kmStart: Int?) -> Unit) {
+/** Day or night shift – nothing pre-selected, the driver has to choose. */
+private fun shiftTypeChoice(context: Context, night: Boolean?): RadioGroup = RadioGroup(context).apply {
+    orientation = RadioGroup.HORIZONTAL
+    listOf(false to "☀ Denná", true to "🌙 Nočná").forEach { (value, label) ->
+        addView(RadioButton(context).apply {
+            id = View.generateViewId()
+            tag = value
+            text = label
+            textSize = 17f
+            isChecked = value == night
+        }, RadioGroup.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+    }
+}
+
+private val RadioGroup.chosenNight: Boolean?
+    get() = findViewById<RadioButton>(checkedRadioButtonId)?.tag as? Boolean
+
+/** Start of a shift: day or night (always), then the vehicle and km when there are vehicles. */
+fun showStartShiftDialog(context: Context, vehicles: List<Vehicle>, onStart: (vehicle: String, kmStart: Int?, night: Boolean) -> Unit) {
     val active = vehicles.filter { it.active }
-    if (active.isEmpty()) return onStart("", null)
     val labels = (active.map { it.label } + "Bez vozidla").toTypedArray()
     var chosen = 0
+    val type = shiftTypeChoice(context, null)
+    val hint = TextView(context).apply {
+        text = "Aká je to smena?"
+        setPadding(0, 0, 0, MapUi.dp(context, 4))
+    }
     val km = textField(context, "Stav tachometra (nepovinné)", InputType.TYPE_CLASS_NUMBER).apply { suffixText = "km" }
-    MaterialAlertDialogBuilder(context)
-        .setTitle("Ktorým vozidlom ideš?")
-        .setIcon(R.drawable.ic_truck)
-        .setSingleChoiceItems(labels, chosen) { _, which -> chosen = which }
-        .setView(dialogForm(context, km))
-        .setPositiveButton("Začať smenu") { _, _ ->
-            onStart(active.getOrNull(chosen)?.plate.orEmpty(), km.value.toIntOrNull())
-        }
+    val builder = MaterialAlertDialogBuilder(context)
+        .setTitle(if (active.isEmpty()) "Začať smenu" else "Začať smenu – ktorým vozidlom ideš?")
+        .setIcon(R.drawable.ic_play)
+        .setPositiveButton("Začať smenu", null)
         .setNegativeButton("Zrušiť", null)
-        .show()
+    if (active.isEmpty()) builder.setView(dialogForm(context, hint, type))
+    else builder.setSingleChoiceItems(labels, chosen) { _, which -> chosen = which }.setView(dialogForm(context, hint, type, km))
+    val dialog = builder.show()
+    dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+        val night = type.chosenNight
+        if (night == null) {
+            hint.text = "Vyber, či je to denná alebo nočná smena."
+            hint.setTextColor(ContextCompat.getColor(context, android.R.color.holo_red_dark))
+            return@setOnClickListener
+        }
+        onStart(active.getOrNull(chosen)?.plate.orEmpty(), km.value.toIntOrNull(), night)
+        dialog.dismiss()
+    }
 }
 
 /** Ends a running shift; with a vehicle the driver also enters the km at the end. */
@@ -510,6 +543,8 @@ fun showShiftDialog(
     var start: LocalTime = existing?.start?.toLocalTime() ?: LocalTime.of(6, 0)
     var end: LocalTime? = if (existing == null) LocalTime.of(14, 0) else existing.end?.toLocalTime()
     noteInput.setText(existing?.note.orEmpty())
+    val type = shiftTypeChoice(context, existing?.let { Payroll.isNightShift(it) } ?: if (byDriver) null else Payroll.guessNight(start))
+    view.findViewById<ViewGroup>(R.id.shift_type).addView(type)
 
     fun build(): Shift {
         val startAt = date.atTime(start)
@@ -525,6 +560,7 @@ fun showShiftDialog(
             vehicle = vehicle,
             kmStart = kmStartInput.text.toString().toIntOrNull(),
             kmEnd = kmEndInput.text.toString().toIntOrNull(),
+            night = type.chosenNight,
         )
     }
 
@@ -582,6 +618,10 @@ fun showShiftDialog(
     val dialog = builder.show()
     dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
         val shift = build()
+        if (shift.night == null) {
+            info.text = "Vyber, či to bola denná alebo nočná smena."
+            return@setOnClickListener
+        }
         if (shift.end != null && shift.workedMinutes <= 0) {
             info.text = "Skontrolujte časy – odpracovaný čas musí byť väčší ako 0"
             return@setOnClickListener

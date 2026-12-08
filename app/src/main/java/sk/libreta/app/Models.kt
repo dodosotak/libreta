@@ -18,9 +18,9 @@ data class Driver(
     val type: WorkerType,
     /** Part-time workers (brigádnici): every hour is paid at this rate. */
     val hourlyRate: Double,
-    /** Employees: a fixed sum for each day with a day shift (started 5:00–16:59), however many hours ([Payroll.dayShiftDays]). */
+    /** Employees: a fixed sum for each day with a day shift ([Payroll.isNightShift]), however many hours ([Payroll.dayShiftDays]). */
     val dayRate: Double? = null,
-    /** Employees: rate per hour of the night shift (started 17:00–4:59). */
+    /** Employees: rate per hour of a night shift ([Payroll.isNightShift]). */
     val nightRate: Double? = null,
     val active: Boolean = true,
     /** Firebase user of the driver's phone; null until the driver enters [joinCode] in the app. */
@@ -228,6 +228,8 @@ data class Shift(
     val kmEnd: Int? = null,
     /** Server time when the driver added this past shift afterwards from the phone; null for shifts started/ended live or by the owner. */
     val enteredAt: LocalDateTime? = null,
+    /** Day (false) or night (true) shift as the driver chose it at the start; null for older shifts ([Payroll.isNightShift]). */
+    val night: Boolean? = null,
 ) {
     /** The driver entered the whole shift afterwards (forgot to start it) – worth a look by the owner. */
     val addedLater: Boolean get() = enteredAt != null
