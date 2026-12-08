@@ -77,8 +77,20 @@
 
     <div id="office-tabs" class="segmented tabs" role="tablist" hidden>
       <button data-tab="month" class="selected">Prehľad</button>
+      <button data-tab="deliveries">Zásielky</button>
       <button data-tab="drivers">Vodiči</button>
     </div>
+
+    <section id="office-deliveries" class="month" hidden>
+      <div class="month-bar">
+        <button id="office-day-prev" class="icon-button" aria-label="Predchádzajúci deň">‹</button>
+        <h2 id="office-day"></h2>
+        <button id="office-day-next" class="icon-button" aria-label="Nasledujúci deň">›</button>
+      </div>
+      <p id="office-delivery-counts" class="counts center"></p>
+      <ul id="office-delivery-list" class="entries"></ul>
+      <p id="office-deliveries-empty" class="empty" hidden>Na tento deň nie sú žiadne zásielky.</p>
+    </section>
 
     <section id="office-drivers" class="month" hidden>
       <button id="office-add-driver" class="vacation-button">＋  Pridať vodiča</button>

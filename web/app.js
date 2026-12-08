@@ -1234,6 +1234,8 @@ function stopOffice() {
   officeUnsubscribers = [];
   officeListeners.forEach((u) => u());
   officeListeners = new Map();
+  officeDeliveriesUnsubscribe?.();
+  officeDeliveriesUnsubscribe = null;
   officeDrivers = [];
   officeShifts = {};
   officeAbsences = {};
@@ -1566,18 +1568,94 @@ $("office-logout").addEventListener("click", async () => {
 // ---------- office: drivers – the owner and the warehouse manager add them and set their rates (showDriverDialog) ----------
 
 function showOfficeTab(tab) {
-  officeTab = tab === "drivers" && officeCanEditDrivers ? "drivers" : "month";
+  officeTab = ["drivers", "deliveries"].includes(tab) && officeCanEditDrivers ? tab : "month";
   $("office-tabs").querySelectorAll("button").forEach((b) => b.classList.toggle("selected", b.dataset.tab === officeTab));
   $("office-drivers").hidden = officeTab !== "drivers";
+  $("office-deliveries").hidden = officeTab !== "deliveries";
   $("office-month-section").hidden = officeTab !== "month";
-  if (officeTab === "drivers") {
-    officeDetail = null;
-    $("office-back").hidden = true;
-    $("office-title").textContent = "Vodiči";
-    renderOfficeDrivers();
-  } else {
-    renderOffice();
+  if (officeTab !== "deliveries") {
+    officeDeliveriesUnsubscribe?.();
+    officeDeliveriesUnsubscribe = null;
   }
+  if (officeTab === "month") return renderOffice();
+  officeDetail = null;
+  $("office-back").hidden = true;
+  $("office-title").textContent = officeTab === "drivers" ? "Vodiči" : "Zásielky";
+  if (officeTab === "drivers") renderOfficeDrivers();
+  else showOfficeDay(officeDay);
+}
+
+// ---------- office: deliveries – the warehouse manager (and the owner) give them to drivers ----------
+
+let officeDay = new Date();
+let officeDeliveries = [];
+let officeDeliveriesUnsubscribe = null;
+
+function showOfficeDay(dayDate) {
+  officeDay = dayDate;
+  officeDeliveriesUnsubscribe?.();
+  officeDeliveries = [];
+  const key = dateKey(dayDate);
+  officeDeliveriesUnsubscribe = onSnapshot(query(collection(db, "deliveries"), where("date", "==", key)), (snap) => {
+    officeDeliveries = snap.docs.map(deliveryOf);
+    renderOfficeDeliveries();
+  }, (e) => console.warn(e));
+  renderOfficeDeliveries();
+}
+
+function renderOfficeDeliveries() {
+  if (officeTab !== "deliveries") return;
+  const key = dateKey(officeDay);
+  const today = dateKey(new Date());
+  $("office-day").textContent = key === today ? `Dnes · ${day(officeDay)}` : day(officeDay);
+  const list = [...officeDeliveries].sort((a, b) => (RANK[a.status] || 1) - (RANK[b.status] || 1) || (a.order || 0) - (b.order || 0));
+  const n = (s) => list.filter((d) => d.status === s).length;
+  $("office-delivery-counts").textContent = [
+    n("OPEN") && `voľné ${n("OPEN")}`, n("IN_PROGRESS") && `vezú sa ${n("IN_PROGRESS")}`, n("DONE") && `doručené ${n("DONE")}`,
+  ].filter(Boolean).join(" · ");
+  $("office-delivery-list").innerHTML = list.map((d) => {
+    const sub = [d.place, d.note, d.phone ? `📞 ${d.phone}` : null].filter(Boolean).join(" · ");
+    const button = d.status === "DONE" ? "" : `<button class="small-button" data-assign="${escape(d.id)}">${d.status === "OPEN" ? "Prideliť" : "Zmeniť"}</button>`;
+    return `<li class="delivery ${d.status === "DONE" ? "done" : ""}" data-assign="${escape(d.id)}"><div class="text-col">`
+      + `<div class="title">${escape(d.title || "")}</div>${sub ? `<div class="sub">${escape(sub)}</div>` : ""}`
+      + `<div class="sub status-line">${escape(deliveryStatus(d))}</div></div>${button}</li>`;
+  }).join("");
+  $("office-delivery-list").hidden = !list.length;
+  $("office-deliveries-empty").hidden = list.length > 0;
+}
+
+$("office-day-prev").addEventListener("click", () => showOfficeDay(new Date(officeDay.getFullYear(), officeDay.getMonth(), officeDay.getDate() - 1)));
+$("office-day-next").addEventListener("click", () => showOfficeDay(new Date(officeDay.getFullYear(), officeDay.getMonth(), officeDay.getDate() + 1)));
+$("office-delivery-list").addEventListener("click", (e) => {
+  const row = e.target.closest("[data-assign]");
+  if (row) assignOfficeDelivery(officeDeliveries.find((d) => d.id === row.dataset.assign));
+});
+
+/** To an active driver (on the way) or back to free; a delivered one stays as it is. */
+async function assignOfficeDelivery(d) {
+  if (!d || d.status === "DONE") return;
+  const active = officeDrivers.filter((x) => x.active).sort((a, b) => collator.compare(a.name, b.name));
+  const current = d.status === "OPEN" ? "" : d.driverId;
+  const options = [["", "Nikto – voľná"], ...active.map((x) => [x.id, x.name])];
+  const result = await dialog({
+    title: d.title || "Zásielka",
+    message: [d.place, deliveryStatus(d)].filter(Boolean).join("\n"),
+    body: `<span class="choices-title">Kto ju vezie?</span><div class="choices">`
+      + options.map(([id, label]) => `<label class="choice"><input type="radio" name="driver" value="${escape(id)}" ${id === current ? "checked" : ""}>${escape(label)}</label>`).join("")
+      + `</div>`,
+    ok: "Prideliť",
+    validate: (data) => (data.get("driver") == null ? "Vyber vodiča alebo „Nikto“." : null),
+  });
+  if (!result) return;
+  const chosen = String(result.get("driver"));
+  if (chosen === current) return;
+  const ref = doc(db, "deliveries", d.id);
+  const driver = active.find((x) => x.id === chosen);
+  const update = driver
+    ? { status: "IN_PROGRESS", driverId: driver.id, driverName: driver.name, takenAt: serverTimestamp(), doneAt: null }
+    : { status: "OPEN", driverId: null, driverName: null, takenAt: null, doneAt: null };
+  updateDoc(ref, update).catch((e) => showError(e.code === "permission-denied"
+    ? new Error("Zásielku sa nepodarilo prideliť – možno ju medzitým doručili.") : e));
 }
 
 $("office-tabs").addEventListener("click", (e) => {

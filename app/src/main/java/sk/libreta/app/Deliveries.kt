@@ -197,6 +197,7 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
             Session.canEdit(requireContext()) -> row.itemView.setOnClickListener {
                 showDeliveryDialog(requireContext(), date, delivery, assignable())
             }
+            Session.role(requireContext()) == Session.MANAGER -> row.itemView.setOnClickListener { showAssignDialog(delivery) }
             delivery.place.isNotBlank() -> row.itemView.setOnClickListener { navigateTo(requireContext(), delivery.place) }
         }
         // A free one: the owner takes it himself with one tap (another driver: in the form).
@@ -226,6 +227,39 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
                 row.action2.setOnClickListener { dial(requireContext(), delivery.phone) }
             }
         }
+    }
+
+    /**
+     * The warehouse manager gives a delivery that isn't delivered yet to an active driver, or back to free.
+     * He doesn't add or edit deliveries (the rules allow only this).
+     */
+    private fun showAssignDialog(delivery: Delivery) {
+        val context = requireContext()
+        if (delivery.status == DeliveryStatus.DONE) {
+            Toast.makeText(context, delivery.statusText, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val active = drivers.filter { it.active }
+        val labels = (listOf("Nikto – voľná") + active.map { it.name }).toTypedArray()
+        var chosen = when {
+            delivery.status == DeliveryStatus.OPEN -> 0
+            else -> active.indexOfFirst { it.id == delivery.driverId }.let { if (it < 0) -1 else it + 1 }
+        }
+        val builder = MaterialAlertDialogBuilder(context)
+            .setTitle(listOf(delivery.title, delivery.place).filter { it.isNotBlank() }.joinToString(" · "))
+            .setIcon(R.drawable.ic_package)
+            .setSingleChoiceItems(labels, chosen) { _, which -> chosen = which }
+            .setPositiveButton("Prideliť") { _, _ ->
+                when {
+                    chosen == 0 && delivery.status != DeliveryStatus.OPEN -> Repo.setDeliveryStatus(delivery, DeliveryStatus.OPEN)
+                    chosen > 0 -> active[chosen - 1].let { d ->
+                        if (d.id != delivery.driverId) assignDelivery(context, delivery, delivery.id, d.id, d.name)
+                    }
+                }
+            }
+            .setNegativeButton("Zrušiť", null)
+        if (delivery.place.isNotBlank()) builder.setNeutralButton("Navigovať") { _, _ -> navigateTo(context, delivery.place) }
+        builder.show()
     }
 
     /** Drivers the owner can give a delivery to – not his own driver record, that one is "Ja". */
@@ -344,7 +378,7 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
     override fun onStart() {
         super.onStart()
         showDay(date)
-        if (Session.canEdit(requireContext())) listeners += Repo.listenDrivers { drivers = it; render() }
+        if (Session.canEditDrivers(requireContext())) listeners += Repo.listenDrivers { drivers = it; render() }
     }
 
     private fun matches(d: Delivery, key: String) = when (key) {

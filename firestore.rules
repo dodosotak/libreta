@@ -86,6 +86,24 @@ service cloud.firestore {
         return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
       }
 
+      // The warehouse manager assigns deliveries that aren't delivered yet: to an active driver (on the way) or back
+      // to free. He doesn't add, edit or delete them.
+      allow update: if isManager() && resource.data.status != 'DONE'
+        && changes(['status', 'driverId', 'driverName', 'takenAt', 'doneAt'])
+        && request.resource.data.doneAt == null
+        && ((request.resource.data.status == 'OPEN'
+            && request.resource.data.driverId == null
+            && request.resource.data.driverName == null
+            && request.resource.data.takenAt == null)
+          || (request.resource.data.status == 'IN_PROGRESS'
+            && request.resource.data.driverId is string
+            && get(/databases/$(database)/documents/drivers/$(request.resource.data.driverId)).data.active == true
+            && request.resource.data.driverName == get(/databases/$(database)/documents/drivers/$(request.resource.data.driverId)).data.name
+            && request.resource.data.takenAt == request.time));
+      // ...and the assigning phone stores where the place is, for the driver's route map.
+      allow update: if isManager() && changes(['lat', 'lng'])
+        && request.resource.data.lat is number && request.resource.data.lng is number;
+
       allow update: if signedIn() && resource.data.status == 'OPEN'
         && changes(['status', 'driverId', 'driverName', 'takenAt'])
         && request.resource.data.status == 'IN_PROGRESS'
