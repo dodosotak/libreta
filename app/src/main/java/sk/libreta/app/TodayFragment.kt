@@ -87,7 +87,7 @@ class TodayFragment : Fragment(R.layout.fragment_list) {
         view.findViewById<RecyclerView>(R.id.list).setup(adapter)
         view.findViewById<FloatingActionButton>(R.id.fab).visibility = View.GONE
         empty = view.findViewById(R.id.empty)
-        empty.text = "Zatiaľ nemáte žiadnych vodičov.\nPridajte ich v záložke Vodiči."
+        empty.text = "Zatiaľ nemáte žiadnych zamestnancov.\nPridajte ich v záložke Zamestnanci."
     }
 
     override fun onStart() {

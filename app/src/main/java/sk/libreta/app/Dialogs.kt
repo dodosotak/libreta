@@ -119,7 +119,7 @@ fun showDriverDialog(context: Context, existing: Driver?) {
     refresh()
 
     val builder = MaterialAlertDialogBuilder(context)
-        .setTitle(if (existing == null) "Nový vodič" else "Upraviť vodiča")
+        .setTitle(if (existing == null) "Nový zamestnanec" else "Upraviť zamestnanca")
         .setIcon(R.drawable.ic_people)
         .setView(ScrollView(context).apply { addView(view) })
         .setPositiveButton("Uložiť", null)
@@ -192,7 +192,7 @@ fun showJoinCodeDialog(context: Context, driver: Driver) {
         setTextIsSelectable(true)
     }
     val hint = TextView(context).apply {
-        text = if (linked) "✓ Telefón vodiča je prepojený." else "Vodič si nainštaluje Libretu, zvolí „Som vodič“ a zadá tento kód."
+        text = if (linked) "✓ Telefón zamestnanca je prepojený." else "Zamestnanec si nainštaluje Libretu, zvolí „Som vodič“ a zadá tento kód."
         gravity = android.view.Gravity.CENTER
         setPadding(0, 16, 0, 0)
     }

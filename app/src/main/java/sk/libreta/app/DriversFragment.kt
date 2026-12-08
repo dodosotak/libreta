@@ -40,7 +40,7 @@ class DriversFragment : Fragment(R.layout.fragment_list) {
             setOnClickListener { showDriverDialog(requireContext(), null) }
         }
         empty = view.findViewById(R.id.empty)
-        empty.text = "Pridajte prvého vodiča tlačidlom +"
+        empty.text = "Pridajte prvého zamestnanca tlačidlom +"
     }
 
     override fun onStart() {
@@ -53,7 +53,7 @@ class DriversFragment : Fragment(R.layout.fragment_list) {
 
     override fun onResume() {
         super.onResume()
-        requireActivity().title = "Vodiči"
+        requireActivity().title = "Zamestnanci"
     }
 
     override fun onStop() {
