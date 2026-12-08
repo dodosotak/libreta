@@ -3,6 +3,7 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
 import {
   getAuth, signInAnonymously, onAuthStateChanged, signOut, connectAuthEmulator,
+  signInWithEmailAndPassword, sendPasswordResetEmail,
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager, connectFirestoreEmulator,
@@ -112,9 +113,9 @@ function vacationLeft(year) {
 }
 
 /** 25 days from the year the employee turns 33 or when caring for a child, otherwise the base (as Driver.vacationEntitlement). */
-function vacationEntitlement(year) {
-  const base = driver?.vacationPerYear ?? 20;
-  const longer = driver?.caresForChild || (driver?.birthYear != null && year - driver.birthYear >= 33);
+function vacationEntitlement(year, d = driver) {
+  const base = d?.vacationPerYear ?? 20;
+  const longer = d?.caresForChild || (d?.birthYear != null && year - d.birthYear >= 33);
   return longer ? Math.max(base, LONGER_VACATION) : base;
 }
 
@@ -200,6 +201,8 @@ const shiftsRef = () => collection(db, "drivers", driverId, "shifts");
 
 function showJoin(message) {
   stopListening();
+  stopOffice();
+  $("office").hidden = true;
   $("main").hidden = true;
   $("join").hidden = false;
   const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent) && !navigator.standalone;
@@ -268,6 +271,8 @@ function listenVacation() {
 }
 
 function showMain() {
+  stopOffice();
+  $("office").hidden = true;
   $("join").hidden = true;
   $("main").hidden = false;
   stopListening();
@@ -1117,10 +1122,549 @@ addEventListener("online", updateOnline);
 addEventListener("offline", updateOnline);
 updateOnline();
 
+// ---------- office: the accountant's read-only monthly overview (MonthFragment / Report.kt in the Android app) ----------
+
+const WORKER_TYPES = { EMPLOYEE: ["Zamestnanec", "Zamestnanci"], PART_TIME: ["Brigádnik", "Brigádnici"] };
+const ABSENCE_TYPES = Object.keys(ABSENCES);
+const NO_SURCHARGES = { night: 0, saturday: 0, sunday: 0, holiday: 0, overtime: 0 };
+const collator = new Intl.Collator("sk");
+
+let officeDrivers = [];
+let officeShifts = {};
+let officeAbsences = {};
+/** Absences since each employee's vacation balance date – for the balance at the end of the month. */
+let officeVacation = {};
+let officeClosed = false;
+let officeMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+let officeFilter = "";
+/** The driver whose shifts are shown, null = the overview. */
+let officeDetail = null;
+let officeUnsubscribers = [];
+/** Per-driver month listeners by key ("s:id", "a:id", "v:id:from", "closed"). */
+let officeListeners = new Map();
+let officeRun = 0;
+
+$("office-toggle").addEventListener("click", () => {
+  $("office-form").hidden = false;
+  $("office-toggle").hidden = true;
+  $("office-email").focus();
+});
+
+function setOfficeStatus(text) {
+  $("office-status").textContent = text || "";
+  $("office-status").hidden = !text;
+}
+
+$("office-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = event.submitter;
+  button.disabled = true;
+  setOfficeStatus("");
+  try {
+    await signInWithEmailAndPassword(auth, $("office-email").value.trim(), $("office-password").value);
+    $("office-password").value = "";
+  } catch (e) {
+    console.warn(e);
+    setOfficeStatus({
+      "auth/invalid-credential": "Nesprávny e-mail alebo heslo.",
+      "auth/wrong-password": "Nesprávny e-mail alebo heslo.",
+      "auth/user-not-found": "Nesprávny e-mail alebo heslo.",
+      "auth/invalid-email": "Neplatný e-mail.",
+      "auth/user-disabled": "Tento účet je zablokovaný.",
+      "auth/too-many-requests": "Príliš veľa pokusov. Skús to o chvíľu znova.",
+      "auth/network-request-failed": "Nepodarilo sa pripojiť. Si pripojená na internet?",
+    }[e.code] || `Prihlásenie zlyhalo (${e.code || e.message}).`);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$("office-reset").addEventListener("click", async () => {
+  const email = $("office-email").value.trim();
+  if (!email) return setOfficeStatus("Najprv napíš svoj e-mail.");
+  try {
+    await sendPasswordResetEmail(auth, email);
+    dialog({ title: "Zmena hesla", message: `Na ${email} sme poslali odkaz na nastavenie nového hesla (pozri aj spam).` });
+  } catch (e) {
+    setOfficeStatus(e.code === "auth/invalid-email" ? "Neplatný e-mail." : "Odkaz sa nepodarilo poslať. Skontroluj e-mail.");
+  }
+});
+
+/** Signed in with email: only owners and accountants get in (as Repo.checkRole). */
+async function showOffice(user) {
+  stopListening();
+  stopOffice();
+  const run = officeRun;
+  const [owner, accountant] = await Promise.all([
+    getDocFromServer(doc(db, "owners", user.uid)).catch(() => null),
+    getDocFromServer(doc(db, "accountants", user.uid)).catch(() => null),
+  ]);
+  if (run !== officeRun) return;
+  // Both answered and neither role exists: not an office account. (Offline: go on, the rules still decide.)
+  if (owner && accountant && !owner.exists() && !accountant.exists()) {
+    await signOut(auth);
+    showJoin();
+    $("office-form").hidden = false;
+    $("office-toggle").hidden = true;
+    return setOfficeStatus("Tento účet nemá prístup do Libreta. Ozvi sa majiteľovi.");
+  }
+  $("join").hidden = true;
+  $("main").hidden = true;
+  $("office").hidden = false;
+  officeDetail = null;
+  officeUnsubscribers.push(onSnapshot(collection(db, "drivers"), (snap) => {
+    officeDrivers = snap.docs.map(officeDriverOf);
+    syncOfficeListeners();
+    renderOffice();
+  }, officeDenied));
+  showOfficeMonth(officeMonth);
+}
+
+function stopOffice() {
+  officeRun++;
+  officeUnsubscribers.forEach((u) => u());
+  officeUnsubscribers = [];
+  officeListeners.forEach((u) => u());
+  officeListeners = new Map();
+  officeDrivers = [];
+  officeShifts = {};
+  officeAbsences = {};
+  officeVacation = {};
+  officeDetail = null;
+}
+
+/** The access was taken away (or the role is gone) – back to the sign-in. */
+function officeDenied(e) {
+  console.warn(e);
+  if (e.code !== "permission-denied") return;
+  signOut(auth).finally(() => {
+    showJoin();
+    $("office-form").hidden = false;
+    $("office-toggle").hidden = true;
+    setOfficeStatus("Prístup bol zrušený. Ozvi sa majiteľovi.");
+  });
+}
+
+const officeDriverOf = (snap) => {
+  const d = snap.data();
+  return {
+    id: snap.id, name: d.name || "", type: d.type === "PART_TIME" ? "PART_TIME" : "EMPLOYEE",
+    hourlyRate: d.rate ?? 0, dayRate: d.dayRate ?? null, nightRate: d.nightRate ?? null, active: d.active !== false,
+    weeklyHours: d.weeklyHours ?? 40, vacationPerYear: d.vacationPerYear ?? 20, vacationBalance: d.vacationBalance ?? null,
+    vacationAsOf: d.vacationAsOf || null, birthYear: d.birthYear ?? null, caresForChild: !!d.caresForChild,
+  };
+};
+
+/** Minutes by the wall clock, like LocalDateTime in the Android app (a DST change doesn't count). */
+const wallMinutes = (a, b) => Math.round(
+  (Date.UTC(b.getFullYear(), b.getMonth(), b.getDate(), b.getHours(), b.getMinutes())
+    - Date.UTC(a.getFullYear(), a.getMonth(), a.getDate(), a.getHours(), a.getMinutes())) / 60000);
+
+const tsDate = (ts) => (ts?.toDate ? ts.toDate() : null);
+const differs = (time, logged) => time != null && logged != null && Math.abs(logged - time) > 15 * 60000;
+
+function officeShiftOf(snap, driverId) {
+  const s = snap.data();
+  const start = parseTime(s.start);
+  const end = parseTime(s.end);
+  return {
+    id: snap.id, driverId, start, end, note: s.note || "", vehicle: s.vehicle || "",
+    kmStart: s.kmStart ?? null, kmEnd: s.kmEnd ?? null, night: typeof s.night === "boolean" ? s.night : null,
+    worked: end ? Math.max(0, wallMinutes(start, end)) : 0,
+    enteredAt: tsDate(s.enteredAt),
+    loggedLate: differs(start, tsDate(s.startLoggedAt)) || differs(end, tsDate(s.endLoggedAt)),
+  };
+}
+
+const shiftKm = (s) => (s.kmStart != null && s.kmEnd != null && s.kmEnd >= s.kmStart ? s.kmEnd - s.kmStart : null);
+const contractMinutes = (d) => Math.round(d.weeklyHours * 60 / 5);
+/** Started 17:00–4:59 = night shift, for shifts from before the driver chose (Payroll.guessNight). */
+const isNightShift = (s) => s.night ?? (s.start.getHours() >= 17 || s.start.getHours() < 5);
+
+/** Night 22–6, Saturday, Sunday and holiday minutes of a finished shift (Payroll.clockSurcharges). */
+function clockSurcharges(s) {
+  const r = { ...NO_SURCHARGES };
+  if (!s.end) return r;
+  let t = new Date(s.start);
+  while (t < s.end) {
+    const y = t.getFullYear(), m = t.getMonth(), d = t.getDate();
+    const next = new Date(Math.min(...[s.end, new Date(y, m, d + 1), new Date(y, m, d, 6), new Date(y, m, d, 22)].filter((c) => c > t)));
+    const minutes = wallMinutes(t, next);
+    if (t.getHours() >= 22 || t.getHours() < 6) r.night += minutes;
+    if (t.getDay() === 6) r.saturday += minutes;
+    if (t.getDay() === 0) r.sunday += minutes;
+    if (holidays(y).has(dateKey(t))) r.holiday += minutes;
+    t = next;
+  }
+  return r;
+}
+
+const addSurcharges = (a, b) => Object.fromEntries(Object.keys(NO_SURCHARGES).map((k) => [k, a[k] + b[k]]));
+
+/** Minutes away in the month: hours as entered, otherwise working days × the contract's day. */
+function absenceMinutesIn(a, d, first, last) {
+  if (a.hours != null) return parseDate(a.from) >= first && parseDate(a.from) <= last ? Math.round(a.hours * 60) : 0;
+  return workingDaysBetween(a, first, last) * contractMinutes(d);
+}
+
+/** One driver's month as Report.summarize: only finished shifts and approved absences count. */
+function summarize(d, shifts, absences, month) {
+  const first = new Date(month.getFullYear(), month.getMonth(), 1);
+  const last = new Date(month.getFullYear(), month.getMonth() + 1, 0);
+  const finished = shifts.filter((s) => s.end);
+  const ok = absences.filter(approved);
+  const absenceDays = {};
+  const absenceMins = {};
+  for (const a of ok) {
+    if (a.hours == null) absenceDays[a.type] = (absenceDays[a.type] || 0) + workingDaysBetween(a, first, last);
+    absenceMins[a.type] = (absenceMins[a.type] || 0) + absenceMinutesIn(a, d, first, last);
+  }
+  const surcharges = finished.reduce((acc, s) => addSurcharges(acc, clockSurcharges(s)), { ...NO_SURCHARGES });
+  surcharges.overtime = finished.reduce((sum, s) => sum + Math.max(0, s.worked - 480), 0);
+  const nightShiftMinutes = finished.reduce((sum, s) => sum + (isNightShift(s) ? s.worked : 0), 0);
+  const dayShifts = new Set(finished.filter((s) => !isNightShift(s)).map((s) => dateKey(s.start))).size;
+  const minutes = finished.reduce((sum, s) => sum + s.worked, 0);
+  const euros = d.type === "PART_TIME" ? minutes * d.hourlyRate / 60
+    : dayShifts * (d.dayRate ?? 0) + nightShiftMinutes * (d.nightRate ?? 0) / 60;
+  const fundDays = d.type === "EMPLOYEE" ? workingDays(first, last) : 0;
+  return {
+    driver: d, days: new Set(finished.map((s) => dateKey(s.start))).size, minutes, surcharges, nightShiftMinutes, dayShifts,
+    absenceDays, absenceMins, km: finished.reduce((sum, s) => sum + (shiftKm(s) ?? 0), 0),
+    amount: Math.round(euros * 100) / 100, fundDays, fundMinutes: fundDays * contractMinutes(d),
+  };
+}
+
+/** Vacation days left at the end of the month (Vacation.left); null for workers without vacation. */
+function vacationLeftAt(d, absences, year, until) {
+  if (d.type !== "EMPLOYEE") return null;
+  const start = d.vacationAsOf ? parseDate(d.vacationAsOf) : new Date(year - 1, 11, 31);
+  if (start > until || start.getFullYear() > year) return null;
+  const base = d.vacationAsOf ? d.vacationBalance ?? 0 : 0;
+  let added = 0;
+  for (let y = start.getFullYear() + 1; y <= year; y++) added += vacationEntitlement(y, d);
+  const first = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1);
+  const used = absences.filter((a) => a.type === "VACATION" && approved(a)).reduce((sum, a) => sum + workingDaysBetween(a, first, until), 0);
+  return base + added - used;
+}
+
+const vacationKey = (d) => d.vacationAsOf || dateKey(new Date(officeMonth.getFullYear() - 1, 11, 31));
+
+/** One shift and one absence listener per driver, the vacation balance of employees, plus the month's lock. */
+function syncOfficeListeners() {
+  const month = officeMonth;
+  const from = dateKey(month);
+  const next = dateKey(new Date(month.getFullYear(), month.getMonth() + 1, 1));
+  const last = dateKey(new Date(month.getFullYear(), month.getMonth() + 1, 0));
+  const wanted = new Map([[`closed`, () => onSnapshot(doc(db, "closures", `${month.getFullYear()}-${pad(month.getMonth() + 1)}`), (snap) => {
+    officeClosed = snap.exists();
+    renderOffice();
+  }, (e) => console.warn(e))]]);
+  for (const d of officeDrivers) {
+    const id = d.id;
+    wanted.set(`s:${id}`, () => onSnapshot(
+      query(collection(db, "drivers", id, "shifts"), where("start", ">=", `${from}T00:00`), where("start", "<", `${next}T00:00`), orderBy("start")),
+      (snap) => { officeShifts[id] = snap.docs.map((s) => officeShiftOf(s, id)); renderOffice(); }, officeDenied));
+    wanted.set(`a:${id}`, () => onSnapshot(query(collection(db, "drivers", id, "absences"), where("to", ">=", from)), (snap) => {
+      officeAbsences[id] = snap.docs.map((a) => ({ id: a.id, driverId: id, ...a.data() })).filter((a) => a.type && a.from <= last);
+      renderOffice();
+    }, officeDenied));
+    if (d.type === "EMPLOYEE") {
+      const after = vacationKey(d);
+      wanted.set(`v:${id}:${after}`, () => onSnapshot(query(collection(db, "drivers", id, "absences"), where("to", ">", after)), (snap) => {
+        officeVacation[id] = snap.docs.map((a) => ({ id: a.id, ...a.data() }));
+        renderOffice();
+      }, officeDenied));
+    }
+  }
+  for (const [key, unsubscribe] of officeListeners) {
+    if (!wanted.has(key)) {
+      unsubscribe();
+      officeListeners.delete(key);
+    }
+  }
+  for (const [key, listen] of wanted) if (!officeListeners.has(key)) officeListeners.set(key, listen());
+}
+
+function showOfficeMonth(month) {
+  officeMonth = month;
+  officeListeners.forEach((u) => u());
+  officeListeners = new Map();
+  officeShifts = {};
+  officeAbsences = {};
+  officeVacation = {};
+  officeClosed = false;
+  syncOfficeListeners();
+  renderOffice();
+}
+
+/** The month's summaries as in MonthFragment: inactive drivers only if they worked or were absent; employees first. */
+function officeSummaries() {
+  return officeDrivers
+    .filter((d) => d.active || (officeShifts[d.id] || []).some((s) => s.end) || (officeAbsences[d.id] || []).some(approved))
+    .filter((d) => !officeFilter || d.type === officeFilter)
+    .map((d) => summarize(d, officeShifts[d.id] || [], officeAbsences[d.id] || [], officeMonth))
+    .sort((a, b) => (a.driver.type === b.driver.type ? 0 : a.driver.type === "EMPLOYEE" ? -1 : 1) || collator.compare(a.driver.name, b.driver.name));
+}
+
+const money = (n) => n.toFixed(2).replace(".", ",");
+const hours2 = (minutes) => (minutes / 60).toFixed(2).replace(".", ",");
+const dmy = (d) => `${d.getDate()}.${d.getMonth() + 1}.${d.getFullYear()}`;
+const monthName = (m) => `${MONTHS[m.getMonth()]} ${m.getFullYear()}`;
+const totalLine = (items) => `${hm(items.reduce((s, i) => s + i.minutes, 0))} h · ${money(items.reduce((s, i) => s + i.amount, 0))} €`;
+
+function surchargeLine(s) {
+  return [["Noc", s.night], ["So", s.saturday], ["Ne", s.sunday], ["Sviatok", s.holiday], ["Nadčas", s.overtime]]
+    .filter(([, m]) => m > 0).map(([label, m]) => `${label} ${hm(m)}`).join(" · ");
+}
+
+function rateText(d) {
+  if (d.type === "PART_TIME") return `${money(d.hourlyRate)} €/h`;
+  if (d.dayRate == null && d.nightRate == null) return "sadzba nezadaná";
+  return `deň ${d.dayRate != null ? money(d.dayRate) : "–"} € · noc ${d.nightRate != null ? money(d.nightRate) : "–"} €/h`;
+}
+
+function renderOffice() {
+  if ($("office").hidden) return;
+  if (officeDetail) return renderOfficeDetail();
+  $("office-back").hidden = true;
+  $("office-title").textContent = "Mesačný prehľad";
+  $("office-filter").hidden = false;
+  const title = monthName(officeMonth);
+  $("office-month").textContent = title[0].toUpperCase() + title.slice(1) + (officeClosed ? " 🔒" : "");
+  const summaries = officeSummaries();
+  const ids = new Set(summaries.map((s) => s.driver.id));
+  const shifts = [...ids].flatMap((id) => officeShifts[id] || []);
+  const absences = [...ids].flatMap((id) => officeAbsences[id] || []);
+  $("office-total").textContent = totalLine(summaries);
+  $("office-totals").textContent = [
+    officeFilter ? WORKER_TYPES[officeFilter][1]
+      : Object.entries(WORKER_TYPES).map(([type, [, plural]]) => `${plural}: ${totalLine(summaries.filter((s) => s.driver.type === type))}`).join("\n"),
+    surchargeLine(summaries.reduce((acc, s) => addSurcharges(acc, s.surcharges), { ...NO_SURCHARGES })),
+    officeClosed ? "Mesiac je uzavretý." : "",
+  ].filter(Boolean).join("\n");
+  const pending = absences.filter((a) => a.status === "PENDING").length;
+  const running = shifts.filter((s) => !s.end).length;
+  const late = shifts.filter((s) => s.loggedLate).length;
+  const warnings = [
+    pending ? `⚠ Žiadosti o dovolenku čakajú na schválenie majiteľom (${pending})` : "",
+    running ? `⚠ Neukončené smeny (${running}) sa nezapočítavajú` : "",
+    late ? `⚠ Smeny zapísané s iným časom ako na serveri: ${late}` : "",
+  ].filter(Boolean);
+  $("office-warnings").textContent = warnings.join("\n");
+  $("office-warnings").hidden = !warnings.length;
+  $("office-list").innerHTML = summaries.map((s) => {
+    const absenceText = Object.entries(s.absenceDays).filter(([, n]) => n > 0).map(([t, n]) => `${ABSENCES[t]} ${n} d`).join(" · ");
+    const sub = [
+      `${WORKER_TYPES[s.driver.type][0]} · ${count(s.days, "deň", "dni", "dní")} · ${rateText(s.driver)}`,
+      surchargeLine(s.surcharges), absenceText,
+    ].filter(Boolean).join("\n");
+    return `<li class="driver-row" data-driver="${escape(s.driver.id)}"><div class="text-col"><div class="title">${escape(s.driver.name)}</div>`
+      + `<div class="sub">${escape(sub)}</div></div><div class="value">${hm(s.minutes)} h\n${money(s.amount)} €</div></li>`;
+  }).join("");
+  $("office-list").hidden = !summaries.length;
+  $("office-empty").textContent = officeDrivers.length ? "V tomto mesiaci nikto nepracoval." : "Načítava sa…";
+  $("office-empty").hidden = summaries.length > 0;
+}
+
+/** One driver's month: shifts and absences, newest first (read-only). */
+function renderOfficeDetail() {
+  const d = officeDrivers.find((x) => x.id === officeDetail);
+  if (!d) {
+    officeDetail = null;
+    return renderOffice();
+  }
+  $("office-back").hidden = false;
+  $("office-title").textContent = d.name;
+  $("office-filter").hidden = true;
+  const title = monthName(officeMonth);
+  $("office-month").textContent = title[0].toUpperCase() + title.slice(1) + (officeClosed ? " 🔒" : "");
+  const shifts = officeShifts[d.id] || [];
+  const absences = officeAbsences[d.id] || [];
+  const s = summarize(d, shifts, absences, officeMonth);
+  const y = officeMonth.getFullYear(), m = officeMonth.getMonth();
+  const left = vacationLeftAt(d, officeVacation[d.id] || [], y, new Date(y, m + 1, 0));
+  $("office-total").textContent = `${hm(s.minutes)} h · ${money(s.amount)} €`;
+  $("office-totals").textContent = [
+    `${WORKER_TYPES[d.type][0]} · ${count(s.days, "deň", "dni", "dní")} · ${rateText(d)}`,
+    d.type === "EMPLOYEE" ? `Fond: ${s.fundDays} d · ${hoursText(s.fundMinutes)} h · denné smeny ${s.dayShifts} d · nočné ${hm(s.nightShiftMinutes)} h` : "",
+    surchargeLine(s.surcharges),
+    ABSENCE_TYPES.filter((t) => s.absenceMins[t]).map((t) => (BY_HOURS.has(t) ? `${ABSENCES[t]} ${hoursText(s.absenceMins[t])} h`
+      : `${ABSENCES[t]} ${s.absenceDays[t] || 0} d`)).join(" · "),
+    left != null ? `Zostatok dovolenky na konci mesiaca: ${decimal(left)} d` : "",
+    s.km ? `Najazdené: ${s.km} km` : "",
+  ].filter(Boolean).join("\n");
+  $("office-warnings").hidden = true;
+  const rows = [
+    ...shifts.map((x) => {
+      const endText = !x.end ? "…" : dateKey(x.end) !== dateKey(x.start) ? `${x.end.getDate()}.${x.end.getMonth() + 1}. ${hhmm(x.end)}` : hhmm(x.end);
+      const sub = [
+        !x.end ? "prebieha" : null, isNightShift(x) ? "nočná" : "denná", x.vehicle || null,
+        shiftKm(x) != null ? `${shiftKm(x)} km` : null, x.note || null,
+      ].filter(Boolean).join(" · ");
+      const flags = [x.loggedLate ? "⚠ čas v telefóne nesedí so serverom" : null,
+        x.enteredAt ? `doplnil vodič dodatočne ${dmy(x.enteredAt)}` : null].filter(Boolean).join("\n");
+      return { date: x.start, html: `<li><div class="text-col"><div class="title">${day(x.start)}   ${hhmm(x.start)} – ${endText}</div>`
+        + `<div class="sub">${escape(sub)}</div>${flags ? `<div class="sub flag">${escape(flags)}</div>` : ""}</div>`
+        + `<div class="value">${x.end ? `${hm(x.worked)} h` : ""}</div></li>` };
+    }),
+    ...absences.map((a) => {
+      const from = parseDate(a.from), to = parseDate(a.to);
+      const amount = a.hours != null ? `${decimal(a.hours)} h` : count(workingDaysIn(a, y, m), "deň", "dni", "dní");
+      const sub = [a.from === a.to ? day(from) : `${day(from)} – ${day(to)}`, STATUSES[a.status] || null, a.note || null].filter(Boolean).join(" · ");
+      return { date: from, html: `<li class="${approved(a) ? "" : "request"}"><div class="text-col"><div class="title">${escape(ABSENCES[a.type] || a.type)}</div>`
+        + `<div class="sub">${escape(sub)}</div></div><div class="value">${escape(amount)}</div></li>` };
+    }),
+  ].sort((a, b) => b.date - a.date);
+  $("office-list").innerHTML = rows.map((r) => r.html).join("");
+  $("office-list").hidden = !rows.length;
+  $("office-empty").textContent = "V tomto mesiaci nič.";
+  $("office-empty").hidden = rows.length > 0;
+}
+
+$("office-list").addEventListener("click", (e) => {
+  const row = e.target.closest("[data-driver]");
+  if (!row) return;
+  officeDetail = row.dataset.driver;
+  renderOffice();
+  scrollTo(0, 0);
+});
+$("office-back").addEventListener("click", () => {
+  officeDetail = null;
+  renderOffice();
+});
+$("office-prev").addEventListener("click", () => showOfficeMonth(new Date(officeMonth.getFullYear(), officeMonth.getMonth() - 1, 1)));
+$("office-next").addEventListener("click", () => showOfficeMonth(new Date(officeMonth.getFullYear(), officeMonth.getMonth() + 1, 1)));
+$("office-filter").addEventListener("click", (e) => {
+  const button = e.target.closest("[data-filter]");
+  if (!button) return;
+  officeFilter = button.dataset.filter;
+  $("office-filter").querySelectorAll("button").forEach((b) => b.classList.toggle("selected", b === button));
+  renderOffice();
+});
+$("office-menu-button").addEventListener("click", (e) => {
+  e.stopPropagation();
+  $("office-menu").hidden = !$("office-menu").hidden;
+});
+document.addEventListener("click", () => { $("office-menu").hidden = true; });
+
+$("office-logout").addEventListener("click", async () => {
+  const ok = await dialog({ title: "Odhlásiť sa?", ok: "Odhlásiť" });
+  if (!ok) return;
+  stopOffice();
+  await signOut(auth);
+});
+
+// ---------- office: CSV export (the same columns as Report.csv in the Android app) ----------
+
+function officeCsv() {
+  const month = officeMonth;
+  const summaries = officeSummaries();
+  const y = month.getFullYear(), m = month.getMonth();
+  const first = new Date(y, m, 1), last = new Date(y, m + 1, 0);
+  const lines = [];
+  const cell = (c) => {
+    const text = String(c ?? "");
+    return /[;"\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  };
+  const row = (...cells) => lines.push(cells.map(cell).join(";"));
+  const sum = (items, f) => items.reduce((s, i) => s + f(i), 0);
+  const summaryCells = (items) => {
+    const s = items.reduce((acc, i) => addSurcharges(acc, i.surcharges), { ...NO_SURCHARGES });
+    return [
+      sum(items, (i) => i.days), hm(sum(items, (i) => i.minutes)), hours2(sum(items, (i) => i.minutes)),
+      hours2(s.night), hours2(s.saturday), hours2(s.sunday), hours2(s.holiday), hours2(s.overtime),
+      hours2(sum(items, (i) => i.nightShiftMinutes)), sum(items, (i) => i.dayShifts),
+      ...ABSENCE_TYPES.map((t) => (BY_HOURS.has(t) ? hours2(sum(items, (i) => i.absenceMins[t] || 0)) : sum(items, (i) => i.absenceDays[t] || 0))),
+      sum(items, (i) => i.km),
+    ];
+  };
+  const rateCells = (d) => (d.type === "PART_TIME" ? [money(d.hourlyRate), "", ""]
+    : ["", d.dayRate != null ? money(d.dayRate) : "", d.nightRate != null ? money(d.nightRate) : ""]);
+
+  row("Výkaz odpracovaných hodín", monthName(month));
+  row("");
+  row("SÚHRN");
+  row("Meno", "Typ", "Odpracované dni", "Hodiny (h:mm)", "Hodiny",
+    "Noc (h)", "Sobota (h)", "Nedeľa (h)", "Sviatok (h)", "Nadčas nad 8 h/smenu (h)", "Nočné smeny (h)", "Denné smeny (dni)",
+    ...ABSENCE_TYPES.map((t) => (BY_HOURS.has(t) ? `${ABSENCES[t]} (h)` : `${ABSENCES[t]} (dni)`)),
+    "Km", "Sadzba €/h (brigádnik)", "Denná suma €", "Nočná €/h", "Suma €",
+    "Úväzok (h/týždeň)", "Fond (dni)", "Fond (h)", "Dovolenka (h)", "Zostatok dovolenky (dni)");
+  for (const s of summaries) {
+    const employee = s.driver.type === "EMPLOYEE";
+    const left = vacationLeftAt(s.driver, officeVacation[s.driver.id] || [], y, last);
+    row(s.driver.name, WORKER_TYPES[s.driver.type][0], ...summaryCells([s]), ...rateCells(s.driver), money(s.amount),
+      employee ? decimal(s.driver.weeklyHours) : "", employee ? s.fundDays : "", employee ? hours2(s.fundMinutes) : "",
+      employee ? hours2(s.absenceMins.VACATION || 0) : "", left != null ? decimal(left) : "");
+  }
+  row("");
+  for (const [type, [, plural]] of Object.entries(WORKER_TYPES)) {
+    const ofType = summaries.filter((s) => s.driver.type === type);
+    if (ofType.length) row(`Spolu ${plural.toLowerCase()}`, "", ...summaryCells(ofType), "", "", "", money(sum(ofType, (i) => i.amount)));
+  }
+  row("SPOLU", "", ...summaryCells(summaries), "", "", "", money(sum(summaries, (i) => i.amount)));
+
+  const order = new Map(summaries.map((s, i) => [s.driver.id, i]));
+  const byId = new Map(summaries.map((s) => [s.driver.id, s.driver]));
+  row("");
+  row("DETAIL SMIEN");
+  row("Meno", "Typ", "Dátum", "Začiatok", "Koniec", "Hodiny (h:mm)", "Hodiny",
+    "Noc (h)", "Sobota (h)", "Nedeľa (h)", "Sviatok (h)", "Nočná smena (h)", "Vozidlo", "Km začiatok", "Km koniec", "Km", "Upozornenie", "Poznámka");
+  const shifts = summaries.flatMap((s) => officeShifts[s.driver.id] || [])
+    .sort((a, b) => order.get(a.driverId) - order.get(b.driverId) || a.start - b.start);
+  for (const x of shifts) {
+    const d = byId.get(x.driverId);
+    const endText = !x.end ? "neukončená" : dateKey(x.end) !== dateKey(x.start) ? `${dmy(x.end)} ${hhmm(x.end)}` : hhmm(x.end);
+    const c = clockSurcharges(x);
+    const warnings = [x.loggedLate ? "čas v telefóne nesedí so serverom" : null, x.enteredAt ? `doplnil vodič dodatočne ${dmy(x.enteredAt)}` : null]
+      .filter(Boolean).join(", ");
+    row(d.name, WORKER_TYPES[d.type][0], dmy(x.start), hhmm(x.start), endText, hm(x.worked), hours2(x.worked),
+      hours2(c.night), hours2(c.saturday), hours2(c.sunday), hours2(c.holiday), hours2(isNightShift(x) ? x.worked : 0),
+      x.vehicle, x.kmStart ?? "", x.kmEnd ?? "", shiftKm(x) ?? "", warnings, x.note);
+  }
+  const absences = summaries.flatMap((s) => (officeAbsences[s.driver.id] || []).filter(approved))
+    .sort((a, b) => order.get(a.driverId) - order.get(b.driverId) || a.from.localeCompare(b.from));
+  if (absences.length) {
+    row("");
+    row("NEPRÍTOMNOSTI");
+    row("Meno", "Typ", "Druh", "Od", "Do", "Pracovné dni v mesiaci", "Hodiny", "Poznámka");
+    for (const a of absences) {
+      const d = byId.get(a.driverId);
+      row(d.name, WORKER_TYPES[d.type][0], ABSENCES[a.type] || a.type, dmy(parseDate(a.from)), dmy(parseDate(a.to)),
+        a.hours == null ? workingDaysIn(a, y, m) : "", hours2(absenceMinutesIn(a, d, first, last)), a.note || "");
+    }
+  }
+  return lines.join("\r\n") + "\r\n";
+}
+
+/** On an iPhone the share sheet (Mail, Files, …); elsewhere a download. BOM so Excel shows the diacritics. */
+$("office-export").addEventListener("click", async () => {
+  $("office-menu").hidden = true;
+  const key = `${officeMonth.getFullYear()}-${pad(officeMonth.getMonth() + 1)}`;
+  const name = `vykaz_${key}${officeFilter === "EMPLOYEE" ? "_zamestnanci" : officeFilter === "PART_TIME" ? "_brigadnici" : ""}.csv`;
+  const blob = new Blob(["﻿" + officeCsv()], { type: "text/csv;charset=utf-8" });
+  const file = new File([blob], name, { type: "text/csv" });
+  if (navigator.canShare?.({ files: [file] })) {
+    try {
+      return await navigator.share({ files: [file], title: `Výkaz hodín – ${monthName(officeMonth)}` });
+    } catch (e) {
+      if (e.name === "AbortError") return;
+    }
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+});
+
 // ---------- start ----------
 
 onAuthStateChanged(auth, (user) => {
-  if (user && driverId) showMain();
+  // An email account is the office (accountant or owner); an anonymous one is a driver's phone.
+  if (user && !user.isAnonymous) showOffice(user);
+  else if (user && driverId) showMain();
   else showJoin();
 });
 

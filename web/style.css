@@ -273,3 +273,16 @@ dialog h3 { margin: 0 0 8px; font-size: 20px; }
 .choice input { width: 22px; height: 22px; accent-color: var(--blue); }
 .choices { margin-bottom: 16px; }
 .choices-title { display: block; font-weight: 600; margin: 4px 0 2px; }
+
+/* ---- office (accountant) ---- */
+.office-toggle { background: none; color: #fff; text-decoration: underline; padding: 8px; opacity: .9; }
+.reset-button { display: block; margin: 8px auto 0; }
+.segmented { display: flex; gap: 6px; margin: 8px 0 12px; }
+.segmented button { flex: 1; padding: 9px 6px; background: var(--card); color: var(--text); border: 1.5px solid var(--line); font-size: 14px; }
+.segmented button.selected { background: var(--blue); border-color: var(--blue); color: #fff; }
+@media (prefers-color-scheme: dark) { .segmented button.selected { color: #0b1a2e; } }
+.entries li.driver-row { cursor: pointer; }
+.entries .sub, .entries .value { white-space: pre-line; }
+.entries .value { text-align: right; }
+.entries .flag { color: var(--amber); }
+#office .topbar .icon-button { color: #fff; }

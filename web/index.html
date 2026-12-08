@@ -43,6 +43,55 @@
       <button class="primary" type="submit">Pripojiť sa</button>
       <p id="join-status" class="status" hidden></p>
     </form>
+
+    <button id="office-toggle" class="office-toggle" type="button">Som účtovníčka – prihlásiť sa e-mailom</button>
+    <form id="office-form" class="card" hidden>
+      <h2>Účtovníčka</h2>
+      <label class="field">
+        <span>E-mail</span>
+        <input id="office-email" type="email" autocomplete="username" autocapitalize="off" spellcheck="false" required>
+      </label>
+      <label class="field">
+        <span>Heslo</span>
+        <input id="office-password" type="password" autocomplete="current-password" required>
+      </label>
+      <button class="primary" type="submit">Prihlásiť sa</button>
+      <button id="office-reset" class="text reset-button" type="button">Zabudnuté heslo</button>
+      <p id="office-status" class="status" hidden></p>
+    </form>
+  </main>
+
+  <!-- The accountant's (or owner's) read-only monthly overview -->
+  <main id="office" class="screen" hidden>
+    <header class="topbar">
+      <button id="office-back" class="icon-button" aria-label="Späť" hidden>‹</button>
+      <h1 id="office-title">Mesačný prehľad</h1>
+      <button id="office-menu-button" class="icon-button" aria-label="Menu">⋮</button>
+      <div id="office-menu" class="menu" hidden>
+        <button id="office-export">Export CSV (Excel)</button>
+        <button id="office-logout">Odhlásiť sa</button>
+      </div>
+    </header>
+
+    <section class="month">
+      <div class="month-bar">
+        <button id="office-prev" class="icon-button" aria-label="Predchádzajúci mesiac">‹</button>
+        <h2 id="office-month"></h2>
+        <button id="office-next" class="icon-button" aria-label="Nasledujúci mesiac">›</button>
+      </div>
+      <div id="office-filter" class="segmented" role="group">
+        <button data-filter="" class="selected">Všetci</button>
+        <button data-filter="EMPLOYEE">Zamestnanci</button>
+        <button data-filter="PART_TIME">Brigádnici</button>
+      </div>
+      <div class="card summary">
+        <p id="office-total" class="total"></p>
+        <p id="office-totals" class="totals"></p>
+        <p id="office-warnings" class="warning" hidden></p>
+      </div>
+      <ul id="office-list" class="entries"></ul>
+      <p id="office-empty" class="empty" hidden>V tomto mesiaci nikto nepracoval.</p>
+    </section>
   </main>
 
   <!-- The driver's own screen -->
