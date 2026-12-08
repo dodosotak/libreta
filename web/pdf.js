@@ -72,11 +72,11 @@ export class PdfWriter {
     this.y += h;
   }
 
-  draw(text, x, style = STYLES.normal) {
+  draw(text, x, style = STYLES.normal, y = this.y) {
     const font = style.bold ? "F2" : "F1";
     const s = escapePdf(encode(text));
     const color = style.gray != null ? `${style.gray} g ` : "";
-    this.page.push(`BT ${color}/${font} ${style.size} Tf 1 0 0 1 ${num(x)} ${num(this.height - this.y)} Tm (${s}) Tj ET${color ? " 0 g" : ""}`);
+    this.page.push(`BT ${color}/${font} ${style.size} Tf 1 0 0 1 ${num(x)} ${num(this.height - y)} Tm (${s}) Tj ET${color ? " 0 g" : ""}`);
   }
 
   line(x1, y1, x2, y2) {
@@ -127,6 +127,17 @@ export class PdfWriter {
 
   endTable() {
     this.inTable = false;
+  }
+
+  /** Two signature lines side by side: the employee's and the employer's. */
+  signatures() {
+    const m = this.margin;
+    const half = (this.width - 2 * m) / 2;
+    this.line(m, this.y, m + half - 30, this.y);
+    this.line(m + half + 30, this.y, this.width - m, this.y);
+    this.draw("Podpis zamestnanca", m, STYLES.normal, this.y + 12);
+    this.draw("Podpis zamestnávateľa", m + half + 30, STYLES.normal, this.y + 12);
+    this.y += 20;
   }
 
   ellipsize(text, max) {

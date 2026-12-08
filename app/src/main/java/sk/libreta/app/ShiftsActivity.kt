@@ -141,7 +141,7 @@ class ShiftsActivity : AppCompatActivity() {
 
     private fun checkEditable(): Boolean {
         if (editable) return true
-        val text = if (!Session.canEdit(this)) "Účtovníčka môže údaje len prezerať." else "Mesiac je uzavretý. Otvorí ho majiteľ v záložke Mesiac."
+        val text = if (!Session.canEdit(this)) "Smeny a neprítomnosti mení len majiteľ." else "Mesiac je uzavretý. Otvorí ho majiteľ v záložke Mesiac."
         Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
         return false
     }

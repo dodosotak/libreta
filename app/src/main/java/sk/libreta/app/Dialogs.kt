@@ -124,7 +124,8 @@ fun showDriverDialog(context: Context, existing: Driver?) {
         .setView(ScrollView(context).apply { addView(view) })
         .setPositiveButton("Uložiť", null)
         .setNegativeButton("Zrušiť", null)
-    if (existing != null) {
+    // Only the owner deletes a driver; the warehouse manager unticks "Aktívny" instead.
+    if (existing != null && Session.canEdit(context)) {
         builder.setNeutralButton("Odstrániť") { _, _ ->
             Repo.deleteDriver(existing) { deleted ->
                 if (!deleted) {
@@ -207,7 +208,7 @@ fun showJoinCodeDialog(context: Context, driver: Driver) {
             )
         }
         .setNegativeButton("Zavrieť", null)
-    if (linked) {
+    if (linked && Session.canEdit(context)) {
         builder.setNeutralButton("Odpojiť telefón") { _, _ ->
             MaterialAlertDialogBuilder(context)
                 .setTitle("Odpojiť telefón?")

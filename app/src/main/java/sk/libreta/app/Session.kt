@@ -12,7 +12,11 @@ import com.google.firebase.firestore.ListenerRegistration
 object Session {
     const val OWNER = "owner"
     const val ACCOUNTANT = "accountant"
+    /** Warehouse manager: the accountant's view plus adding and editing drivers (rates too). */
+    const val MANAGER = "manager"
     const val DRIVER = "driver"
+
+    val OFFICE = listOf(OWNER, ACCOUNTANT, MANAGER)
 
     private fun prefs(context: Context) = context.getSharedPreferences("libreta", Context.MODE_PRIVATE)
 
@@ -20,6 +24,9 @@ object Session {
 
     /** Only the owner changes data; the accountant sees the same screens read-only (also enforced by the rules). */
     fun canEdit(context: Context) = role(context) == OWNER
+
+    /** Adding drivers and changing their details and rates: the owner and the warehouse manager. */
+    fun canEditDrivers(context: Context) = role(context) == OWNER || role(context) == MANAGER
 
     fun driverId(context: Context): String? = prefs(context).getString("driverId", null)
 

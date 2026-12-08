@@ -44,9 +44,9 @@
       <p id="join-status" class="status" hidden></p>
     </form>
 
-    <button id="office-toggle" class="office-toggle" type="button">Som účtovníčka – prihlásiť sa e-mailom</button>
+    <button id="office-toggle" class="office-toggle" type="button">Účtovníčka / manažér – prihlásiť sa e-mailom</button>
     <form id="office-form" class="card" hidden>
-      <h2>Účtovníčka</h2>
+      <h2>Prihlásenie e-mailom</h2>
       <label class="field">
         <span>E-mail</span>
         <input id="office-email" type="email" autocomplete="username" autocapitalize="off" spellcheck="false" required>
@@ -61,7 +61,7 @@
     </form>
   </main>
 
-  <!-- The accountant's (or owner's) read-only monthly overview -->
+  <!-- The office: monthly overview (read-only); the warehouse manager and the owner also manage drivers -->
   <main id="office" class="screen" hidden>
     <header class="topbar">
       <button id="office-back" class="icon-button" aria-label="Späť" hidden>‹</button>
@@ -69,12 +69,24 @@
       <button id="office-menu-button" class="icon-button" aria-label="Menu">⋮</button>
       <div id="office-menu" class="menu" hidden>
         <button id="office-basis">Podklady k mzdám (PDF)</button>
+        <button id="office-sheets">Výkazy na podpis (PDF)</button>
         <button id="office-export">Export CSV (Excel)</button>
         <button id="office-logout">Odhlásiť sa</button>
       </div>
     </header>
 
-    <section class="month">
+    <div id="office-tabs" class="segmented tabs" role="tablist" hidden>
+      <button data-tab="month" class="selected">Prehľad</button>
+      <button data-tab="drivers">Vodiči</button>
+    </div>
+
+    <section id="office-drivers" class="month" hidden>
+      <button id="office-add-driver" class="vacation-button">＋  Pridať vodiča</button>
+      <ul id="office-driver-list" class="entries"></ul>
+      <p id="office-drivers-empty" class="empty" hidden>Zatiaľ žiadni vodiči.</p>
+    </section>
+
+    <section id="office-month-section" class="month">
       <div class="month-bar">
         <button id="office-prev" class="icon-button" aria-label="Predchádzajúci mesiac">‹</button>
         <h2 id="office-month"></h2>

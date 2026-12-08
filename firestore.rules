@@ -19,8 +19,14 @@ service cloud.firestore {
       return signedIn() && exists(/databases/$(database)/documents/accountants/$(request.auth.uid));
     }
 
+    // The warehouse manager (manažér skladu) sees what the accountant sees and also adds and edits drivers (pay rates
+    // included) – nothing else.
+    function isManager() {
+      return signedIn() && exists(/databases/$(database)/documents/managers/$(request.auth.uid));
+    }
+
     function isOffice() {
-      return isOwner() || isAccountant();
+      return isOwner() || isAccountant() || isManager();
     }
 
     // "2026-10-19T06:00" or "2026-10-19" -> is the month 2026-10 still open?
@@ -45,6 +51,11 @@ service cloud.firestore {
     }
 
     match /accountants/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow read, write: if isOwner();
+    }
+
+    match /managers/{uid} {
       allow get: if signedIn() && request.auth.uid == uid;
       allow read, write: if isOwner();
     }
@@ -192,12 +203,31 @@ service cloud.firestore {
       allow get: if signedIn();
       allow list: if isOffice();
       allow write: if isOwner();
+      // The manager's new driver: the code points to the driver record created in the same batch.
+      allow create: if isManager()
+        && request.resource.data.keys().hasOnly(['driverId'])
+        && getAfter(/databases/$(database)/documents/drivers/$(request.resource.data.driverId)).data.joinCode == code;
     }
 
     match /drivers/{driverId} {
       allow read: if isOffice();
       allow write: if isOwner();
       allow get: if signedIn() && resource.data.uid == request.auth.uid;
+
+      // The manager adds drivers (not linked to a phone yet, with their join code) and edits their details and rates;
+      // never the phone link or the code, and never deletes a driver.
+      function managerFields() {
+        return ['name', 'type', 'rate', 'dayRate', 'nightRate', 'active', 'phone', 'weeklyHours', 'vacationPerYear',
+          'birthYear', 'caresForChild', 'vacationBalance', 'vacationAsOf'];
+      }
+      allow create: if isManager()
+        && request.resource.data.keys().hasOnly(managerFields().concat(['uid', 'joinCode']))
+        && request.resource.data.uid == null
+        && request.resource.data.joinCode is string
+        && getAfter(/databases/$(database)/documents/joinCodes/$(request.resource.data.joinCode)).data.driverId == driverId;
+      allow update: if isManager()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(managerFields());
+
       // Linking a phone: the driver writes only its own uid into a record that is not linked to another phone.
       allow update: if signedIn()
         && (resource.data.uid == null || resource.data.uid == request.auth.uid)

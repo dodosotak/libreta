@@ -27,7 +27,7 @@ class StartActivity : AppCompatActivity() {
         val driverId = Session.driverId(this)
         when {
             user != null && Session.role(this) == Session.DRIVER && driverId != null -> return open(DriverActivity::class.java)
-            user != null && Session.role(this) in listOf(Session.OWNER, Session.ACCOUNTANT) -> return open(MainActivity::class.java)
+            user != null && Session.role(this) in Session.OFFICE -> return open(MainActivity::class.java)
         }
 
         setContentView(R.layout.activity_start)

@@ -8,7 +8,7 @@ import {
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager, connectFirestoreEmulator,
   doc, getDoc, getDocFromServer, getDocs, setDoc, updateDoc, addDoc, deleteDoc, collection, query, where, orderBy, onSnapshot, serverTimestamp,
-  runTransaction,
+  runTransaction, writeBatch,
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
 import { PdfWriter, STYLES } from "./pdf.js";
 
@@ -1144,6 +1144,10 @@ let officeUnsubscribers = [];
 /** Per-driver month listeners by key ("s:id", "a:id", "v:id:from", "closed"). */
 let officeListeners = new Map();
 let officeRun = 0;
+/** Owner or warehouse manager: may add and edit drivers. */
+let officeCanEditDrivers = false;
+/** "month" (overview) or "drivers". */
+let officeTab = "month";
 
 $("office-toggle").addEventListener("click", () => {
   $("office-form").hidden = false;
@@ -1196,13 +1200,11 @@ async function showOffice(user) {
   stopListening();
   stopOffice();
   const run = officeRun;
-  const [owner, accountant] = await Promise.all([
-    getDocFromServer(doc(db, "owners", user.uid)).catch(() => null),
-    getDocFromServer(doc(db, "accountants", user.uid)).catch(() => null),
-  ]);
+  const [owner, manager, accountant] = await Promise.all(["owners", "managers", "accountants"]
+    .map((c) => getDocFromServer(doc(db, c, user.uid)).catch(() => null)));
   if (run !== officeRun) return;
-  // Both answered and neither role exists: not an office account. (Offline: go on, the rules still decide.)
-  if (owner && accountant && !owner.exists() && !accountant.exists()) {
+  // All answered and no role exists: not an office account. (Offline: go on read-only, the rules still decide.)
+  if (owner && manager && accountant && !owner.exists() && !manager.exists() && !accountant.exists()) {
     await signOut(auth);
     showJoin();
     $("office-form").hidden = false;
@@ -1213,10 +1215,15 @@ async function showOffice(user) {
   $("main").hidden = true;
   $("office").hidden = false;
   officeDetail = null;
+  // The owner and the warehouse manager add and edit drivers (Vodiči tab); the accountant only reads.
+  officeCanEditDrivers = !!(owner?.exists() || manager?.exists());
+  $("office-tabs").hidden = !officeCanEditDrivers;
+  showOfficeTab("month");
   officeUnsubscribers.push(onSnapshot(collection(db, "drivers"), (snap) => {
     officeDrivers = snap.docs.map(officeDriverOf);
     syncOfficeListeners();
     renderOffice();
+    renderOfficeDrivers();
   }, officeDenied));
   showOfficeMonth(officeMonth);
 }
@@ -1253,6 +1260,7 @@ const officeDriverOf = (snap) => {
     hourlyRate: d.rate ?? 0, dayRate: d.dayRate ?? null, nightRate: d.nightRate ?? null, active: d.active !== false,
     weeklyHours: d.weeklyHours ?? 40, vacationPerYear: d.vacationPerYear ?? 20, vacationBalance: d.vacationBalance ?? null,
     vacationAsOf: d.vacationAsOf || null, birthYear: d.birthYear ?? null, caresForChild: !!d.caresForChild,
+    phone: d.phone || "", linked: !!d.uid, joinCode: d.joinCode || "",
   };
 };
 
@@ -1425,7 +1433,7 @@ function rateText(d) {
 }
 
 function renderOffice() {
-  if ($("office").hidden) return;
+  if ($("office").hidden || officeTab !== "month") return;
   if (officeDetail) return renderOfficeDetail();
   $("office-back").hidden = true;
   $("office-title").textContent = "Mesačný prehľad";
@@ -1555,6 +1563,167 @@ $("office-logout").addEventListener("click", async () => {
   await signOut(auth);
 });
 
+// ---------- office: drivers – the owner and the warehouse manager add them and set their rates (showDriverDialog) ----------
+
+function showOfficeTab(tab) {
+  officeTab = tab === "drivers" && officeCanEditDrivers ? "drivers" : "month";
+  $("office-tabs").querySelectorAll("button").forEach((b) => b.classList.toggle("selected", b.dataset.tab === officeTab));
+  $("office-drivers").hidden = officeTab !== "drivers";
+  $("office-month-section").hidden = officeTab !== "month";
+  if (officeTab === "drivers") {
+    officeDetail = null;
+    $("office-back").hidden = true;
+    $("office-title").textContent = "Vodiči";
+    renderOfficeDrivers();
+  } else {
+    renderOffice();
+  }
+}
+
+$("office-tabs").addEventListener("click", (e) => {
+  const button = e.target.closest("[data-tab]");
+  if (button) showOfficeTab(button.dataset.tab);
+});
+
+function renderOfficeDrivers() {
+  if (officeTab !== "drivers") return;
+  const sorted = [...officeDrivers].sort((a, b) => (a.active === b.active ? 0 : a.active ? -1 : 1) || collator.compare(a.name, b.name));
+  $("office-driver-list").innerHTML = sorted.map((d) => {
+    const sub = [WORKER_TYPES[d.type][0], rateText(d), d.phone ? `☎ ${d.phone}` : "", d.linked ? "📱 prepojený" : `kód ${d.joinCode}`,
+      d.active ? "" : "neaktívny"].filter(Boolean).join(" · ");
+    return `<li class="driver-row" data-edit="${escape(d.id)}" style="${d.active ? "" : "opacity:.5"}"><div class="text-col">`
+      + `<div class="title">${escape(d.name)}</div><div class="sub">${escape(sub)}</div></div>`
+      + `<button class="small-button" data-code="${escape(d.id)}">Kód</button></li>`;
+  }).join("");
+  $("office-driver-list").hidden = !sorted.length;
+  $("office-drivers-empty").hidden = sorted.length > 0;
+}
+
+$("office-driver-list").addEventListener("click", (e) => {
+  const code = e.target.closest("[data-code]");
+  const row = e.target.closest("[data-edit]");
+  if (code) showJoinCode(officeDrivers.find((d) => d.id === code.dataset.code));
+  else if (row) editDriver(officeDrivers.find((d) => d.id === row.dataset.edit));
+});
+$("office-add-driver").addEventListener("click", () => editDriver(null));
+
+const CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+function newJoinCode() {
+  const bytes = crypto.getRandomValues(new Uint8Array(8));
+  return [...bytes].map((b) => CODE_CHARS[b % CODE_CHARS.length]).join("");
+}
+
+/** "8,5" -> 8.5; empty -> null; not a number -> NaN. */
+const parseNumber = (value) => {
+  const text = String(value ?? "").trim().replace(",", ".");
+  return text === "" ? null : Number(text);
+};
+const moneyValue = (n) => (n == null ? "" : money(n));
+
+async function editDriver(d) {
+  const employee = (d?.type ?? "EMPLOYEE") === "EMPLOYEE";
+  const now = new Date();
+  const defaultAsOf = dateKey(new Date(now.getFullYear(), now.getMonth(), 0));
+  const field = (name, label, value, attrs = "") =>
+    `<label class="field"><span>${label}</span><input name="${name}" value="${escape(value ?? "")}" ${attrs}></label>`;
+  const decimalInput = 'inputmode="decimal" autocomplete="off"';
+  const opened = dialog({
+    title: d ? "Upraviť vodiča" : "Nový vodič",
+    body: field("name", "Meno a priezvisko", d?.name, 'maxlength="80" autocomplete="off"')
+      + field("phone", "Telefón", d?.phone, 'type="tel" maxlength="30"')
+      + `<span class="choices-title">Typ</span><div class="choices">`
+      + `<label class="choice"><input type="radio" name="type" value="EMPLOYEE" ${employee ? "checked" : ""}>Zamestnanec</label>`
+      + `<label class="choice"><input type="radio" name="type" value="PART_TIME" ${employee ? "" : "checked"}>Brigádnik</label></div>`
+      + `<div data-for="PART_TIME">${field("rate", "Hodinová sadzba (€/h)", d ? moneyValue(d.hourlyRate) : "", decimalInput)}`
+      + `<p class="field-hint">Všetky hodiny brigádnika sa platia hodinovou sadzbou.</p></div>`
+      + `<div data-for="EMPLOYEE"><div class="field-row">${field("dayRate", "Denná smena – fix (€)", moneyValue(d?.dayRate), decimalInput)}`
+      + `${field("nightRate", "Nočná smena (€/h)", moneyValue(d?.nightRate), decimalInput)}</div>`
+      + `<p class="field-hint">Vodič pri začatí smeny vyberie, či je denná alebo nočná. Denná – pevná suma za deň bez ohľadu na počet hodín. Nočná – každá hodina nočnou sadzbou.</p>`
+      + `<div class="field-row">${field("weeklyHours", "Úväzok (h/týždeň)", decimal(d?.weeklyHours ?? 40), decimalInput)}`
+      + `${field("vacationPerYear", "Základná dovolenka (dni)", d?.vacationPerYear ?? 20, 'inputmode="numeric"')}</div>`
+      + field("birthYear", "Rok narodenia", d?.birthYear ?? "", 'inputmode="numeric" maxlength="4"')
+      + `<label class="check"><input type="checkbox" name="caresForChild" ${d?.caresForChild ? "checked" : ""}>Trvalo sa stará o dieťa (25 dní dovolenky)</label>`
+      + `<div class="field-row">${field("vacationBalance", "Zostatok dovolenky (dni)", d?.vacationBalance != null ? decimal(d.vacationBalance) : "", decimalInput)}`
+      + `${field("vacationAsOf", "k dátumu", d?.vacationAsOf || defaultAsOf, 'type="date"')}</div>`
+      + `<p class="field-hint">Zostatok z poslednej výplatnej pásky – nepovinné.</p></div>`
+      + (d ? `<label class="check"><input type="checkbox" name="active" ${d.active ? "checked" : ""}>Aktívny (neaktívny sa nemôže prihlásiť ani začať smenu)</label>` : ""),
+    ok: "Uložiť",
+    validate: (data) => {
+      if (!String(data.get("name") || "").trim()) return "Zadaj meno.";
+      for (const [name, label] of [["rate", "Hodinová sadzba"], ["dayRate", "Denná suma"], ["nightRate", "Nočná sadzba"], ["vacationBalance", "Zostatok dovolenky"]]) {
+        const n = parseNumber(data.get(name));
+        if (n != null && (Number.isNaN(n) || n < 0)) return `${label}: zadaj číslo.`;
+      }
+      return null;
+    },
+  });
+  // Rate fields of the chosen type only (both are kept, as in the Android app).
+  const body = $("dialog-body");
+  const showType = () => {
+    const type = body.querySelector("input[name=type]:checked")?.value;
+    body.querySelectorAll("[data-for]").forEach((el) => { el.hidden = el.dataset.for !== type; });
+  };
+  body.querySelectorAll("input[name=type]").forEach((r) => r.addEventListener("change", showType));
+  showType();
+  const result = await opened;
+  if (!result) return;
+
+  const weekly = parseNumber(result.get("weeklyHours"));
+  const perYear = parseInt(String(result.get("vacationPerYear") || ""), 10);
+  const birth = parseInt(String(result.get("birthYear") || ""), 10);
+  const balance = parseNumber(result.get("vacationBalance"));
+  const data = {
+    name: String(result.get("name")).trim().slice(0, 80),
+    type: result.get("type") === "PART_TIME" ? "PART_TIME" : "EMPLOYEE",
+    rate: parseNumber(result.get("rate")) ?? 0,
+    dayRate: parseNumber(result.get("dayRate")),
+    nightRate: parseNumber(result.get("nightRate")),
+    active: d ? result.get("active") === "on" : true,
+    phone: String(result.get("phone") || "").trim().slice(0, 30),
+    weeklyHours: weekly > 0 && weekly <= 60 ? weekly : 40,
+    vacationPerYear: Number.isFinite(perYear) && perYear >= 0 ? perYear : 20,
+    birthYear: birth >= 1900 && birth <= now.getFullYear() ? birth : null,
+    caresForChild: result.get("caresForChild") === "on",
+    vacationBalance: balance,
+    vacationAsOf: balance != null ? String(result.get("vacationAsOf") || defaultAsOf) : null,
+  };
+  try {
+    if (d) {
+      await updateDoc(doc(db, "drivers", d.id), data);
+    } else {
+      const ref = doc(collection(db, "drivers"));
+      const code = newJoinCode();
+      const batch = writeBatch(db);
+      batch.set(ref, { ...data, uid: null, joinCode: code });
+      batch.set(doc(db, "joinCodes", code), { driverId: ref.id });
+      await batch.commit();
+      showJoinCode({ ...data, id: ref.id, joinCode: code, linked: false });
+    }
+  } catch (e) {
+    showError(e.code === "permission-denied" ? new Error("Na zmenu vodičov nemáš oprávnenie.") : e);
+  }
+}
+
+/** The code the driver types into Libreta; sent from the share sheet (or copied on a computer). */
+async function showJoinCode(d) {
+  if (!d) return;
+  const text = `Ahoj ${d.name.split(" ")[0]}, nainštaluj si aplikáciu Libreta (na iPhone otvor https://libreta-sklad.web.app), `
+    + `zvoľ „Som vodič“ a zadaj kód: ${d.joinCode}`;
+  const ok = await dialog({
+    title: d.name,
+    body: `<div class="code-box">${escape(d.joinCode.match(/.{1,4}/g)?.join(" ") || "")}</div>`,
+    message: d.linked ? "✓ Telefón vodiča je prepojený." : "Vodič si otvorí Libretu, zvolí „Som vodič“ a zadá tento kód.",
+    ok: "Poslať kód",
+  });
+  if (!ok) return;
+  if (navigator.share) {
+    navigator.share({ text }).catch(() => {});
+  } else {
+    await navigator.clipboard?.writeText(text).catch(() => {});
+    dialog({ title: "Skopírované", message: "Text s kódom je v schránke – vlož ho do správy vodičovi." });
+  }
+}
+
 // ---------- office: CSV export (the same columns as Report.csv in the Android app) ----------
 
 function officeCsv() {
@@ -1674,6 +1843,80 @@ $("office-basis").addEventListener("click", () => {
   if (!officeSummaries().length) return dialog({ title: "Podklady k mzdám", message: "V tomto mesiaci nie je čo vytlačiť." });
   shareFile(officeBasisPdf(), `${officeFileName("podklady_mzdy")}.pdf`, `Podklady k mzdám – ${monthName(officeMonth)}`);
 });
+
+$("office-sheets").addEventListener("click", () => {
+  $("office-menu").hidden = true;
+  const pdf = officeSheetsPdf();
+  if (!pdf) return dialog({ title: "Výkazy na podpis", message: "V tomto mesiaci nie je čo vytlačiť." });
+  shareFile(pdf, `${officeFileName("vykaz")}.pdf`, `Výkazy – ${monthName(officeMonth)}`);
+});
+
+// ---------- office: výkazy na podpis – one sheet per driver (PdfReport.create / drawSheet in the Android app) ----------
+
+const SHEET_COLUMNS = [
+  ["Dátum", 0], ["Začiatok", 70], ["Koniec", 120], ["Odprac.", 190],
+  ["Noc", 260], ["So/Ne/Sv", 300], ["Vozidlo", 360], ["Km", 430], ["Poznámka", 465],
+];
+
+/** Drivers with shifts or approved absences in the month, each from a new page; null when there is none. */
+function officeSheetsPdf() {
+  const month = officeMonth;
+  const y = month.getFullYear(), m = month.getMonth();
+  const title = monthName(month);
+  const sheets = officeSummaries()
+    .map((s) => ({ s, shifts: officeShifts[s.driver.id] || [], absences: (officeAbsences[s.driver.id] || []).filter(approved) }))
+    .filter((x) => x.shifts.length || x.absences.length);
+  if (!sheets.length) return null;
+  const w = new PdfWriter({ width: 595, height: 842, title: `Výkazy – ${title}` });
+  for (const { s, shifts, absences } of sheets) {
+    const d = s.driver;
+    w.startPage();
+    w.text("Evidencia pracovného času", STYLES.title);
+    w.text(`${title[0].toUpperCase()}${title.slice(1)} · ${d.name} · ${WORKER_TYPES[d.type][0]}`, STYLES.bold);
+    w.gap(6);
+    w.tableHeader(SHEET_COLUMNS);
+    for (const x of [...shifts].sort((a, b) => a.start - b.start)) {
+      const c = clockSurcharges(x);
+      w.row([
+        day(x.start),
+        hhmm(x.start),
+        !x.end ? "…" : dateKey(x.end) !== dateKey(x.start) ? `${hhmm(x.end)} +1` : hhmm(x.end),
+        x.end ? hm(x.worked) : "",
+        c.night ? hm(c.night) : "",
+        [c.saturday ? "So" : "", c.sunday ? "Ne" : "", c.holiday ? "Sv" : ""].filter(Boolean).join(" "),
+        x.vehicle,
+        shiftKm(x) ?? "",
+        [x.note, x.enteredAt ? "doplnená" : ""].filter(Boolean).join(", "),
+      ]);
+    }
+    w.endTable();
+    if (!shifts.length) w.text("Žiadne smeny.", STYLES.normal);
+
+    if (absences.length) {
+      w.gap(10);
+      w.text("Neprítomnosti", STYLES.bold);
+      for (const a of [...absences].sort((p, q) => p.from.localeCompare(q.from))) {
+        w.text(`${ABSENCES[a.type] || a.type}: ${dmy(parseDate(a.from))} – ${dmy(parseDate(a.to))} `
+          + `(${count(workingDaysIn(a, y, m), "pracovný deň", "pracovné dni", "pracovných dní")})${a.note ? ` · ${a.note}` : ""}`, STYLES.normal);
+      }
+    }
+
+    w.gap(10);
+    w.text(`Spolu: ${hm(s.minutes)} h · ${count(s.days, "deň", "dni", "dní")}`, STYLES.bold);
+    const surcharges = surchargeLine(s.surcharges);
+    if (surcharges) w.text(surcharges, STYLES.normal);
+    if (d.type === "EMPLOYEE") {
+      w.text(`Denné smeny: ${count(s.dayShifts, "deň", "dni", "dní")} · nočné smeny: ${hm(s.nightShiftMinutes)} h`, STYLES.normal);
+    }
+    if (s.km) w.text(`Najazdené: ${s.km} km`, STYLES.normal);
+
+    w.ensureSpace(80);
+    w.gap(50);
+    w.signatures();
+    w.text(`Vytvorené v aplikácii Libreta ${dmy(new Date())}`, STYLES.small);
+  }
+  return w.toBlob();
+}
 
 // ---------- office: Podklady k mzdám PDF (PdfReport.createBasis in the Android app) ----------
 

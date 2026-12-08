@@ -79,28 +79,33 @@ object Repo {
 
     // ---- office accounts: owner and accountants ----
 
-    /** [Session.OWNER], [Session.ACCOUNTANT] or null for the signed-in email account. */
+    /** [Session.OWNER], [Session.MANAGER], [Session.ACCOUNTANT] or null for the signed-in email account. */
     fun checkRole(onResult: (String?) -> Unit) {
         val uid = auth.currentUser?.uid ?: return onResult(null)
-        db.document("owners/$uid").get().addOnSuccessListener { owner ->
-            if (owner.exists()) return@addOnSuccessListener onResult(Session.OWNER)
-            db.document("accountants/$uid").get()
-                .addOnSuccessListener { onResult(if (it.exists()) Session.ACCOUNTANT else null) }
+        val roles = listOf(Session.OWNER to "owners", Session.MANAGER to "managers", Session.ACCOUNTANT to "accountants")
+        fun check(i: Int) {
+            val (role, collection) = roles.getOrNull(i) ?: return onResult(null)
+            db.document("$collection/$uid").get()
+                .addOnSuccessListener { if (it.exists()) onResult(role) else check(i + 1) }
                 .addOnFailureListener { onResult(null) }
-        }.addOnFailureListener { onResult(null) }
+        }
+        check(0)
     }
 
-    fun listenAccountants(onChange: (List<Pair<String, String>>) -> Unit): ListenerRegistration =
-        db.collection("accountants").addSnapshotListener { snap, e ->
+    /** The collection of the office accounts the owner hands out: "accountants" or "managers". */
+    fun officeCollection(role: String) = if (role == Session.MANAGER) "managers" else "accountants"
+
+    fun listenOfficeAccounts(role: String, onChange: (List<Pair<String, String>>) -> Unit): ListenerRegistration =
+        db.collection(officeCollection(role)).addSnapshotListener { snap, e ->
             if (e != null) return@addSnapshotListener listenFailed(e)
             onChange(snap!!.documents.map { it.id to it.getString("email").orEmpty() }.sortedBy { it.second })
         }
 
     /**
-     * Creates the accountant's email/password account without signing the owner out (a second Firebase app
-     * instance does the sign-up) and grants read-only access. [onResult] gets an error text or null.
+     * Creates the email/password account of an accountant or a warehouse manager ([role]) without signing the owner
+     * out (a second Firebase app instance does the sign-up) and grants the access. [onResult] gets an error text or null.
      */
-    fun addAccountant(context: Context, email: String, password: String, onResult: (String?) -> Unit) {
+    fun addOfficeAccount(context: Context, role: String, email: String, password: String, onResult: (String?) -> Unit) {
         val app = FirebaseApp.getApps(context).find { it.name == "accounts" }
             ?: FirebaseApp.initializeApp(context, FirebaseApp.getInstance().options, "accounts")
         val secondAuth = FirebaseAuth.getInstance(app)
@@ -108,7 +113,7 @@ object Repo {
             .addOnSuccessListener { result ->
                 val uid = result.user!!.uid
                 secondAuth.signOut()
-                db.document("accountants/$uid").set(mapOf("email" to email))
+                db.document("${officeCollection(role)}/$uid").set(mapOf("email" to email))
                     .addOnSuccessListener { onResult(null) }
                     .addOnFailureListener { onResult("Účet vznikol, ale nepodarilo sa mu dať prístup: ${it.message}") }
             }
@@ -124,8 +129,8 @@ object Repo {
     }
 
     /** Takes the access away; the email account itself stays but can't read anything. */
-    fun removeAccountant(uid: String) {
-        db.document("accountants/$uid").delete().addOnFailureListener(::report)
+    fun removeOfficeAccount(role: String, uid: String) {
+        db.document("${officeCollection(role)}/$uid").delete().addOnFailureListener(::report)
     }
 
     // ---- locked months ----

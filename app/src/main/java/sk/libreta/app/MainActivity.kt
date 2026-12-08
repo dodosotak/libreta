@@ -10,7 +10,10 @@ import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 
-/** The office app: today's shifts, the day's deliveries, drivers, vacations and the monthly payroll overview. The accountant gets it read-only. */
+/**
+ * The office app: today's shifts, the day's deliveries, drivers, vacations and the monthly payroll overview.
+ * The accountant gets it read-only; the warehouse manager too, except that he adds and edits drivers.
+ */
 class MainActivity : AppCompatActivity() {
 
     private lateinit var nav: BottomNavigationView
@@ -143,6 +146,7 @@ class MainActivity : AppCompatActivity() {
             menu.add(Menu.NONE, MENU_OWN_DRIVER, Menu.NONE, "Som aj vodič…")
             menu.add(Menu.NONE, MENU_VEHICLES, Menu.NONE, "Vozidlá")
             menu.add(Menu.NONE, MENU_ACCOUNTANTS, Menu.NONE, "Účtovníčka")
+            menu.add(Menu.NONE, MENU_MANAGERS, Menu.NONE, "Manažér skladu")
         }
         menu.add(Menu.NONE, MENU_SIGN_OUT, Menu.NONE, "Odhlásiť sa")
         return true
@@ -155,6 +159,9 @@ class MainActivity : AppCompatActivity() {
             MENU_OWN_DRIVER -> showOwnDriverDialog()
             MENU_VEHICLES -> startActivity(Intent(this, VehiclesActivity::class.java))
             MENU_ACCOUNTANTS -> startActivity(Intent(this, AccountantsActivity::class.java))
+            MENU_MANAGERS -> startActivity(
+                Intent(this, AccountantsActivity::class.java).putExtra(AccountantsActivity.EXTRA_ROLE, Session.MANAGER)
+            )
             else -> Session.signOut(this)
         }
         return true
@@ -167,5 +174,6 @@ class MainActivity : AppCompatActivity() {
         const val MENU_LOCATIONS = 4
         const val MENU_OWNER_PHONE = 5
         const val MENU_OWN_DRIVER = 6
+        const val MENU_MANAGERS = 7
     }
 }

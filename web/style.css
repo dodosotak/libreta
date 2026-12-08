@@ -286,3 +286,9 @@ dialog h3 { margin: 0 0 8px; font-size: 20px; }
 .entries .value { text-align: right; }
 .entries .flag { color: var(--amber); }
 #office .topbar .icon-button { color: #fff; }
+.segmented.tabs { margin: 12px 16px 0; }
+#office-driver-list { margin-top: 12px; }
+.code-box { font: 600 30px/1.2 ui-monospace, Menlo, monospace; letter-spacing: 3px; text-align: center; margin: 8px 0 16px; user-select: all; }
+.check { display: flex; align-items: center; gap: 10px; margin: 0 0 16px; }
+.check input { width: 22px; height: 22px; accent-color: var(--blue); }
+.field-hint { color: var(--muted); font-size: 13px; margin: -8px 0 16px; }

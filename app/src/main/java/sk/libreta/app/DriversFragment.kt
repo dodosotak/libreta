@@ -23,7 +23,7 @@ class DriversFragment : Fragment(R.layout.fragment_list) {
         }
         row.value.text = ""
         row.itemView.alpha = if (driver.active) 1f else 0.5f
-        if (Session.canEdit(requireContext())) {
+        if (Session.canEditDrivers(requireContext())) {
             row.action.visibility = View.VISIBLE
             row.action.text = "Kód"
             row.action.setOnClickListener { showJoinCodeDialog(requireContext(), driver) }
@@ -36,7 +36,7 @@ class DriversFragment : Fragment(R.layout.fragment_list) {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         view.findViewById<RecyclerView>(R.id.list).setup(adapter)
         view.findViewById<FloatingActionButton>(R.id.fab).apply {
-            visibility = if (Session.canEdit(requireContext())) View.VISIBLE else View.GONE
+            visibility = if (Session.canEditDrivers(requireContext())) View.VISIBLE else View.GONE
             setOnClickListener { showDriverDialog(requireContext(), null) }
         }
         empty = view.findViewById(R.id.empty)
