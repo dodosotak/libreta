@@ -8,6 +8,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
+import android.view.Menu
+import android.view.MenuItem
 import android.view.View
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -27,6 +29,7 @@ fun bindDeliveryRow(row: RowHolder, delivery: Delivery, extra: String? = null) {
         extra,
         delivery.place.ifBlank { null },
         delivery.note.ifBlank { null },
+        delivery.phone.ifBlank { null }?.let { "📞 $it" },
         delivery.statusText,
     ).joinToString(" · ")
     row.value.text = ""
@@ -75,6 +78,7 @@ fun showDeliveryDialog(context: Context, date: LocalDate, existing: Delivery?) {
         InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES, existing?.place.orEmpty(),
     )
     val note = textField(context, "Poznámka (nepovinné)", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES, existing?.note.orEmpty())
+    val phone = textField(context, "Telefón príjemcu (nepovinné)", InputType.TYPE_CLASS_PHONE, existing?.phone.orEmpty())
     val status = RadioGroup(context).apply {
         DeliveryStatus.entries.forEach { s ->
             addView(RadioButton(context).apply {
@@ -92,7 +96,7 @@ fun showDeliveryDialog(context: Context, date: LocalDate, existing: Delivery?) {
         }
         visibility = if (existing == null) View.GONE else View.VISIBLE
     }
-    val form = dialogForm(context, title, place, note, status)
+    val form = dialogForm(context, title, place, note, phone, status)
     val builder = MaterialAlertDialogBuilder(context)
         .setTitle(if (existing == null) "Nová zásielka – ${date.format(Fmt.DAY)}" else "Upraviť zásielku")
         .setIcon(R.drawable.ic_package)
@@ -120,7 +124,10 @@ fun showDeliveryDialog(context: Context, date: LocalDate, existing: Delivery?) {
         }
         title.error = null
         Repo.saveDelivery(
-            (existing ?: Delivery(date = date, title = t)).copy(title = t.take(200), place = place.value.trim().take(200), note = note.value.trim().take(200))
+            (existing ?: Delivery(date = date, title = t)).copy(
+                title = t.take(200), place = place.value.trim().take(200), note = note.value.trim().take(500),
+                phone = phone.value.trim().take(30),
+            )
         )
         val chosen = status.findViewById<RadioButton>(status.checkedRadioButtonId)?.tag as? DeliveryStatus
         if (existing != null && chosen != null && chosen != existing.status) Repo.setDeliveryStatus(existing, chosen)
@@ -134,6 +141,7 @@ fun showDeliveryDialog(context: Context, date: LocalDate, existing: Delivery?) {
             // The place often stays the same (several shops in one mall), so only the shops are cleared.
             title.editText?.setText("")
             note.editText?.setText("")
+            phone.editText?.setText("")
             title.requestFocus()
         }
     }
@@ -291,6 +299,8 @@ class DeliveriesActivity : androidx.appcompat.app.AppCompatActivity() {
     private var unfinished = emptyList<Delivery>()
     private val listeners = Listeners()
     private lateinit var empty: TextView
+    private lateinit var fab: FloatingActionButton
+    private val scanner = SheetScanner(this, driver = { driver }, workDay = { workDay }, existing = { dayList + unfinished })
 
     private val adapter = RowAdapter<Delivery> { row, delivery ->
         val mine = delivery.driverId == driverId
@@ -313,6 +323,10 @@ class DeliveriesActivity : androidx.appcompat.app.AppCompatActivity() {
             }
         }
         row.itemView.setOnClickListener { showDetail(delivery) }
+        row.itemView.setOnLongClickListener {
+            if (mine && delivery.scanned && delivery.status == DeliveryStatus.IN_PROGRESS) confirmDelete(delivery)
+            mine && delivery.scanned
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -324,9 +338,14 @@ class DeliveriesActivity : androidx.appcompat.app.AppCompatActivity() {
         title = "Zásielky – ${workDay.format(Fmt.DAY)}"
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
         findViewById<RecyclerView>(R.id.list).setup(adapter)
-        findViewById<View>(R.id.fab).visibility = View.GONE
+        // The driver photographs the courier's delivery sheet; the shipments become own deliveries with a planned route.
+        fab = findViewById(R.id.fab)
+        fab.setImageResource(R.drawable.ic_photo_camera)
+        fab.contentDescription = "Odfotiť nákladný list"
+        fab.visibility = View.GONE
+        fab.setOnClickListener { scanner.start() }
         empty = findViewById(R.id.empty)
-        empty.text = "Na dnes zatiaľ nie sú žiadne zásielky.\nMajiteľ ich zadá pred smenou."
+        empty.text = "Na dnes zatiaľ nie sú žiadne zásielky.\nMajiteľ ich zadá pred smenou, alebo odfoťte nákladný list tlačidlom s fotoaparátom."
     }
 
     override fun onStart() {
@@ -353,13 +372,43 @@ class DeliveriesActivity : androidx.appcompat.app.AppCompatActivity() {
 
     private fun render() {
         val all = (dayList + unfinished.filter { it.date < workDay }).distinctBy { it.id }
-        // Mine on the way first, then free ones, then others on the way, delivered last.
+        // Mine on the way first (in the planned route order), then free ones, then others on the way, delivered last.
+        fun mineOnTheWay(d: Delivery) = d.status == DeliveryStatus.IN_PROGRESS && d.driverId == driverId
         adapter.items = all.sortedWith(
-            compareBy<Delivery> { if (it.status == DeliveryStatus.IN_PROGRESS && it.driverId == driverId) 0 else it.status.ordinal + 1 }
-                .thenBy { it.date }.thenBy { it.order }
+            compareBy<Delivery> { if (mineOnTheWay(it)) 0 else it.status.ordinal + 1 }
+                .thenBy { if (mineOnTheWay(it)) LocalDate.MIN else it.date }.thenBy { it.order }
         )
         supportActionBar?.subtitle = deliveryCounts(all).ifEmpty { null }
         empty.visibility = if (all.isEmpty()) View.VISIBLE else View.GONE
+        fab.visibility = if (driver?.active == true) View.VISIBLE else View.GONE
+        invalidateOptionsMenu()
+    }
+
+    override fun onCreateOptionsMenu(menu: Menu): Boolean {
+        val hasRoute = adapter.items.any { it.driverId == driverId && it.status == DeliveryStatus.IN_PROGRESS && it.point != null }
+        if (hasRoute) {
+            menu.add(Menu.NONE, MENU_ROUTE, Menu.NONE, "Trasa na mape").setIcon(R.drawable.ic_map)
+                .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+        }
+        return true
+    }
+
+    override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        if (item.itemId == MENU_ROUTE) {
+            RouteMapActivity.open(this)
+            return true
+        }
+        return super.onOptionsItemSelected(item)
+    }
+
+    private fun confirmDelete(delivery: Delivery) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Odstrániť zásielku?")
+            .setMessage(listOf(delivery.title, delivery.place).filter { it.isNotBlank() }.joinToString("\n") +
+                "\n\nPridali ste ju z nákladného listu – odstráni sa zo zoznamu.")
+            .setPositiveButton("Odstrániť") { _, _ -> Repo.deleteDelivery(delivery) }
+            .setNegativeButton("Zrušiť", null)
+            .show()
     }
 
     private fun take(delivery: Delivery) {
@@ -386,23 +435,31 @@ class DeliveriesActivity : androidx.appcompat.app.AppCompatActivity() {
             .setMessage(
                 listOfNotNull(
                     delivery.place.ifBlank { null }?.let { "📍 $it" },
+                    delivery.phone.ifBlank { null }?.let { "📞 $it" },
                     delivery.note.ifBlank { null },
                     if (delivery.date != workDay) "Zásielka z ${delivery.date.format(Fmt.DATE)}" else null,
                     delivery.statusText,
                 ).joinToString("\n\n")
             )
-        if (delivery.place.isNotBlank()) builder.setPositiveButton("Navigovať") { _, _ -> navigateTo(this, delivery.place) }
+        if (delivery.place.isNotBlank()) builder.setPositiveButton("Navigovať") { _, _ ->
+            val point = delivery.point
+            if (point != null) navigateTo(this, "${point.lat},${point.lng}") else navigateTo(this, delivery.place)
+        }
         when {
             delivery.status == DeliveryStatus.OPEN && driver?.active == true ->
                 builder.setNeutralButton("Beriem") { _, _ -> take(delivery) }
             mine && delivery.status == DeliveryStatus.IN_PROGRESS ->
                 builder.setNeutralButton("Vrátiť – neveziem") { _, _ -> Repo.releaseDelivery(delivery) }
         }
-        builder.setNegativeButton("Zavrieť", null).show()
+        // Calling the recipient matters more than a close button – the dialog also closes with Back or a tap outside.
+        if (delivery.phone.isNotBlank()) builder.setNegativeButton("Zavolať") { _, _ -> dial(this, delivery.phone) }
+        else builder.setNegativeButton("Zavrieť", null)
+        builder.show()
     }
 
     companion object {
         private const val EXTRA_DAY = "day"
+        private const val MENU_ROUTE = 1
 
         /** [workDay]: the day of the running shift (a night shift goes past midnight), otherwise today. */
         fun open(context: Context, workDay: LocalDate) {

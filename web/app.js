@@ -535,7 +535,7 @@ function renderDeliveries() {
   const active = driver.active !== false;
   $("delivery-list").innerHTML = list.map((d) => {
     const mine = d.driverId === driverId && d.status === "IN_PROGRESS";
-    const sub = [d.date !== key ? `z ${day(parseDate(d.date))}` : null, d.place, d.note, deliveryStatus(d)].filter(Boolean).join(" · ");
+    const sub = [d.date !== key ? `z ${day(parseDate(d.date))}` : null, d.place, d.note, d.phone ? `📞 ${d.phone}` : null, deliveryStatus(d)].filter(Boolean).join(" · ");
     const button = d.status === "OPEN" && active ? `<button class="small-button" data-take="${escape(d.id)}">Beriem</button>`
       : mine ? `<button class="small-button done-button" data-done="${escape(d.id)}">Doručené</button>` : "";
     const cls = ["delivery", d.status === "DONE" ? "done" : "", mine ? "mine" : ""].filter(Boolean).join(" ");
@@ -601,6 +601,7 @@ async function deliveryDetail(d) {
   const canTake = d.status === "OPEN" && driver?.active !== false;
   const choices = [
     d.place ? ["navigate", `📍 Navigovať – ${d.place}`] : null,
+    d.phone ? ["call", `📞 Zavolať – ${d.phone}`] : null,
     canTake ? ["take", "Beriem"] : null,
     mine ? ["done", "Doručené"] : null,
     mine ? ["release", "Vrátiť – neveziem"] : null,
@@ -612,7 +613,8 @@ async function deliveryDetail(d) {
     ok: choices.length ? "Potvrdiť" : "Zavrieť",
   });
   const action = result?.get("action");
-  if (action === "navigate") navigate(d.place);
+  if (action === "navigate") navigate(d.lat != null && d.lng != null ? `${d.lat},${d.lng}` : d.place);
+  else if (action === "call") window.location.href = `tel:${d.phone.replace(/[^+\d]/g, "")}`;
   else if (action === "take") takeDelivery(d);
   else if (action === "done") finishDelivery(d);
   else if (action === "release") {

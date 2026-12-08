@@ -500,6 +500,7 @@ object Repo {
             batch.set(
                 deliveries.document(), mapOf(
                     "date" to date.toString(), "title" to d.title, "place" to d.place, "note" to d.note,
+                    "phone" to d.phone, "lat" to d.lat, "lng" to d.lng,
                     "order" to now + i, "status" to DeliveryStatus.OPEN.name,
                     "driverId" to null, "driverName" to null, "takenAt" to null, "doneAt" to null,
                 )
@@ -522,6 +523,7 @@ object Repo {
             "title" to delivery.title,
             "place" to delivery.place,
             "note" to delivery.note,
+            "phone" to delivery.phone,
         )
         val task = if (delivery.id.isEmpty()) {
             deliveries.add(
@@ -548,6 +550,41 @@ object Repo {
 
     fun deleteDelivery(delivery: Delivery) {
         deliveries.document(delivery.id).delete().addOnFailureListener(::report)
+    }
+
+    /**
+     * The driver's photographed delivery sheet: the shipments become the driver's own deliveries for [date] (already
+     * "on the way", nobody else takes them), in the planned route order. [onDone] gets null or an error text.
+     */
+    fun addScannedDeliveries(stops: List<Delivery>, driver: Driver, date: LocalDate, onDone: (String?) -> Unit) {
+        val batch = db.batch()
+        val now = System.currentTimeMillis()
+        stops.forEachIndexed { i, d ->
+            batch.set(
+                deliveries.document(), mapOf(
+                    "date" to date.toString(), "title" to d.title.take(200), "place" to d.place.take(200),
+                    "note" to d.note.take(500), "phone" to d.phone.take(30), "lat" to d.lat, "lng" to d.lng,
+                    "ref" to d.ref.take(60), "scanned" to true,
+                    "order" to now + i, "status" to DeliveryStatus.IN_PROGRESS.name,
+                    "driverId" to driver.id, "driverName" to driver.name,
+                    "takenAt" to FieldValue.serverTimestamp(), "doneAt" to null,
+                )
+            )
+        }
+        batch.commit()
+            .addOnSuccessListener { onDone(null) }
+            .addOnFailureListener { e ->
+                Log.w("Libreta", "addScannedDeliveries", e)
+                onDone("Zásielky sa nepodarilo uložiť (${e.message}). Si pripojený na internet?")
+            }
+    }
+
+    /** The driver re-plans the route: [route] (own deliveries on the way) gets this order. */
+    fun setRouteOrder(route: List<Delivery>) {
+        val batch = db.batch()
+        val now = System.currentTimeMillis()
+        route.forEachIndexed { i, d -> batch.update(deliveries.document(d.id), "order", now + i) }
+        batch.commit().addOnFailureListener(::report)
     }
 
     /**
@@ -685,6 +722,11 @@ object Repo {
             title = doc.getString("title").orEmpty(),
             place = doc.getString("place").orEmpty(),
             note = doc.getString("note").orEmpty(),
+            phone = doc.getString("phone").orEmpty(),
+            lat = doc.getDouble("lat"),
+            lng = doc.getDouble("lng"),
+            ref = doc.getString("ref").orEmpty(),
+            scanned = doc.getBoolean("scanned") ?: false,
             order = doc.getLong("order") ?: 0,
             status = DeliveryStatus.valueOf(doc.getString("status") ?: DeliveryStatus.OPEN.name),
             driverId = doc.getString("driverId"),

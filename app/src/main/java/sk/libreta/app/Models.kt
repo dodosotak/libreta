@@ -343,7 +343,16 @@ data class Delivery(
     /** Where – a place or address for the navigation, e.g. "OC Max Trnava". */
     val place: String = "",
     val note: String = "",
-    /** Order in the day's list (creation time in millis). */
+    /** The recipient's number (from a scanned delivery sheet or entered by the owner), empty when unknown. */
+    val phone: String = "",
+    /** Where [place] is on the map – filled in when the driver scans a sheet, for the route. */
+    val lat: Double? = null,
+    val lng: Double? = null,
+    /** Shipment number from a scanned sheet ("P/15580/LKOS/2026"), so the same sheet isn't added twice. */
+    val ref: String = "",
+    /** Added by the driver from a photographed sheet – the driver may delete it again. */
+    val scanned: Boolean = false,
+    /** Order in the day's list (creation time in millis; for a scanned run the planned route). */
     val order: Long = 0,
     val status: DeliveryStatus = DeliveryStatus.OPEN,
     val driverId: String? = null,
@@ -358,6 +367,8 @@ data class Delivery(
             DeliveryStatus.IN_PROGRESS -> "🚚 vezie ${driverName.orEmpty()}" + (takenAt?.let { " od ${it.format(Fmt.TIME)}" } ?: "")
             DeliveryStatus.DONE -> "✅ doručil ${driverName.orEmpty()}" + (doneAt?.let { " ${it.format(Fmt.TIME)}" } ?: "")
         }
+
+    val point: LatLng? get() = if (lat != null && lng != null) LatLng(lat, lng) else null
 
     companion object {
         /** Free ones first, then those on the way, delivered last; otherwise in the owner's order. */

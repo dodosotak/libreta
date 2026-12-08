@@ -24,3 +24,6 @@ local.properties
 /.firebase
 firestore-debug.log
 /.claude/settings.local.json
+
+# Real delivery sheets (recipients' addresses and phones) - never commit
+samples/

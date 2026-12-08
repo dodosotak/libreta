@@ -21,6 +21,11 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Sklad">
 
+        <!-- Text recognition for photographed delivery sheets: Play services download the model with the app. -->
+        <meta-data
+            android:name="com.google.mlkit.vision.DEPENDENCIES"
+            android:value="ocr" />
+
         <activity
             android:name=".StartActivity"
             android:exported="true"
@@ -47,6 +52,11 @@
             android:name=".DriversMapActivity"
             android:label="Mapa vodičov"
             android:parentActivityName=".LocationsActivity" />
+
+        <activity
+            android:name=".RouteMapActivity"
+            android:label="Trasa"
+            android:parentActivityName=".DeliveriesActivity" />
 
         <activity
             android:name=".VehiclesActivity"

@@ -61,7 +61,7 @@ service cloud.firestore {
 
     // Deliveries of a day (date "yyyy-MM-dd"), entered by the owner before the shift. All drivers see them:
     // a driver takes a free one (OPEN -> IN_PROGRESS, own driverId and name), marks it delivered (-> DONE)
-    // or gives it back (-> OPEN). Only the owner edits or deletes them.
+    // or gives it back (-> OPEN). Only the owner edits them; drivers add (and may delete) their own scanned ones.
     match /deliveries/{deliveryId} {
       allow read: if signedIn();
       allow write: if isOwner();
@@ -94,6 +94,37 @@ service cloud.firestore {
         && request.resource.data.driverId == null
         && request.resource.data.driverName == null
         && request.resource.data.takenAt == null;
+
+      // A driver photographs the courier's delivery sheet: its shipments become the driver's own deliveries, already on
+      // the way (with the recipient's phone, map point and shipment number), in the planned route order.
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['date', 'title', 'place', 'note', 'phone', 'lat', 'lng', 'ref', 'scanned',
+          'order', 'status', 'driverId', 'driverName', 'takenAt', 'doneAt'])
+        && request.resource.data.status == 'IN_PROGRESS'
+        && request.resource.data.scanned == true
+        && request.resource.data.driverId is string
+        && linkedDriver(request.resource.data.driverId)
+        && request.resource.data.driverName == get(/databases/$(database)/documents/drivers/$(request.resource.data.driverId)).data.name
+        && request.resource.data.takenAt == request.time
+        && request.resource.data.doneAt == null
+        && request.resource.data.date is string && request.resource.data.date.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}')
+        && request.resource.data.title is string && request.resource.data.title.size() <= 200
+        && request.resource.data.place is string && request.resource.data.place.size() <= 200
+        && request.resource.data.note is string && request.resource.data.note.size() <= 500
+        && request.resource.data.phone is string && request.resource.data.phone.size() <= 30
+        && request.resource.data.ref is string && request.resource.data.ref.size() <= 60
+        && (request.resource.data.lat == null || request.resource.data.lat is number)
+        && (request.resource.data.lng == null || request.resource.data.lng is number)
+        && request.resource.data.order is int;
+      // The driver re-plans the route of own deliveries on the way.
+      allow update: if signedIn() && resource.data.status == 'IN_PROGRESS'
+        && linkedDriver(resource.data.driverId)
+        && changes(['order'])
+        && request.resource.data.order is int;
+      // ...and may delete a scanned one again (a wrong photo, a shipment not loaded), while it isn't delivered.
+      allow delete: if signedIn() && resource.data.get('scanned', false) == true
+        && resource.data.status == 'IN_PROGRESS'
+        && linkedDriver(resource.data.driverId);
     }
 
     // Which driver record this phone (anonymous uid) belongs to – written by the phone itself, so the rules can tell a
