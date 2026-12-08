@@ -1,8 +1,8 @@
 // Keeps the app shell available offline; Firestore keeps the data offline on its own.
 // Bump VERSION with every deploy that changes these files.
-const VERSION = "libreta-web-16";
+const VERSION = "libreta-web-17";
 const SHELL = [
-  "./", "index.html", "app.js", "style.css", "manifest.webmanifest",
+  "./", "index.html", "app.js", "pdf.js", "style.css", "manifest.webmanifest",
   "icons/icon-192.png", "icons/apple-touch-icon.png", "icons/logo-white.png",
   "leaflet/leaflet.js", "leaflet/leaflet.css",
 ];

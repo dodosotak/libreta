@@ -10,6 +10,7 @@ import {
   doc, getDoc, getDocFromServer, getDocs, setDoc, updateDoc, addDoc, deleteDoc, collection, query, where, orderBy, onSnapshot, serverTimestamp,
   runTransaction,
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
+import { PdfWriter, STYLES } from "./pdf.js";
 
 const LOCAL = location.hostname === "localhost" || location.hostname === "127.0.0.1";
 
@@ -1636,16 +1637,12 @@ function officeCsv() {
   return lines.join("\r\n") + "\r\n";
 }
 
-/** On an iPhone the share sheet (Mail, Files, …); elsewhere a download. BOM so Excel shows the diacritics. */
-$("office-export").addEventListener("click", async () => {
-  $("office-menu").hidden = true;
-  const key = `${officeMonth.getFullYear()}-${pad(officeMonth.getMonth() + 1)}`;
-  const name = `vykaz_${key}${officeFilter === "EMPLOYEE" ? "_zamestnanci" : officeFilter === "PART_TIME" ? "_brigadnici" : ""}.csv`;
-  const blob = new Blob(["﻿" + officeCsv()], { type: "text/csv;charset=utf-8" });
-  const file = new File([blob], name, { type: "text/csv" });
-  if (navigator.canShare?.({ files: [file] })) {
+/** Phones: the share sheet (Mail, Files, …); a computer gets a plain download. */
+async function shareFile(blob, name, title) {
+  const file = new File([blob], name, { type: blob.type });
+  if (/iPhone|iPad|iPod|Android/.test(navigator.userAgent) && navigator.canShare?.({ files: [file] })) {
     try {
-      return await navigator.share({ files: [file], title: `Výkaz hodín – ${monthName(officeMonth)}` });
+      return await navigator.share({ files: [file], title });
     } catch (e) {
       if (e.name === "AbortError") return;
     }
@@ -1657,7 +1654,128 @@ $("office-export").addEventListener("click", async () => {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
+/** "vykaz_2026-12_zamestnanci" – as MonthFragment.fileName. */
+function officeFileName(prefix) {
+  const key = `${officeMonth.getFullYear()}-${pad(officeMonth.getMonth() + 1)}`;
+  return `${prefix}_${key}${officeFilter === "EMPLOYEE" ? "_zamestnanci" : officeFilter === "PART_TIME" ? "_brigadnici" : ""}`;
+}
+
+/** BOM so Excel shows the diacritics. */
+$("office-export").addEventListener("click", () => {
+  $("office-menu").hidden = true;
+  const blob = new Blob(["\uFEFF" + officeCsv()], { type: "text/csv;charset=utf-8" });
+  shareFile(blob, `${officeFileName("vykaz")}.csv`, `Výkaz hodín – ${monthName(officeMonth)}`);
 });
+
+$("office-basis").addEventListener("click", () => {
+  $("office-menu").hidden = true;
+  if (!officeSummaries().length) return dialog({ title: "Podklady k mzdám", message: "V tomto mesiaci nie je čo vytlačiť." });
+  shareFile(officeBasisPdf(), `${officeFileName("podklady_mzdy")}.pdf`, `Podklady k mzdám – ${monthName(officeMonth)}`);
+});
+
+// ---------- office: Podklady k mzdám PDF (PdfReport.createBasis in the Android app) ----------
+
+const BASIS_COLUMNS = [
+  ["Meno", 0], ["Úväzok", 100], ["Fond d / h", 140], ["Odprac. d / h", 205], ["Dovol. d / h", 272],
+  ["PN", 330], ["OČR", 355], ["N. voľno", 383], ["Nepl.", 422], ["Lekár h", 450], ["Sprev. h", 487],
+  ["Noc h", 525], ["So h", 557], ["Ne h", 586], ["Sviatok h", 615], ["Nadčas h", 655], ["Nočná h", 697],
+  ["Zost. dov.", 737],
+];
+
+const PART_TIME_COLUMNS = [
+  ["Meno", 0], ["Dni", 160], ["Hodiny", 200], ["Noc h", 250], ["So h", 295], ["Ne h", 340],
+  ["Sviatok h", 385], ["Sadzba €/h", 495], ["Suma €", 635],
+];
+
+function officeBasisPdf() {
+  const month = officeMonth;
+  const y = month.getFullYear(), m = month.getMonth();
+  const first = new Date(y, m, 1), last = new Date(y, m + 1, 0);
+  const summaries = officeSummaries();
+  const ids = new Set(summaries.map((s) => s.driver.id));
+  const names = new Map(summaries.map((s) => [s.driver.id, s.driver.name]));
+  const shifts = [...ids].flatMap((id) => officeShifts[id] || []);
+  const absences = [...ids].flatMap((id) => officeAbsences[id] || []);
+  const employees = summaries.filter((s) => s.driver.type === "EMPLOYEE");
+  const partTime = summaries.filter((s) => s.driver.type === "PART_TIME");
+  const h = (minutes) => (minutes ? hours2(minutes) : "");
+  const days = (s, t) => (s.absenceDays[t] ? String(s.absenceDays[t]) : "");
+  const workDays = (n) => count(n, "pracovný deň", "pracovné dni", "pracovných dní");
+
+  const w = new PdfWriter({ width: 842, height: 595, title: `Podklady k mzdám – ${monthName(month)}` });
+  w.text(`Podklady k mzdám – ${monthName(month)}`, STYLES.title);
+  w.text(`Fond pracovného času: ${workDays(workingDays(first, last))} (bez sobôt, nedieľ a sviatkov)`, STYLES.normal);
+
+  if (employees.length) {
+    w.gap(8);
+    w.text(WORKER_TYPES.EMPLOYEE[1], STYLES.bold);
+    w.tableHeader(BASIS_COLUMNS);
+    for (const s of employees) {
+      const sur = s.surcharges;
+      const left = vacationLeftAt(s.driver, officeVacation[s.driver.id] || [], y, last);
+      w.row([
+        s.driver.name,
+        `${decimal(s.driver.weeklyHours)} h/t`,
+        `${s.fundDays} / ${hours2(s.fundMinutes)}`,
+        `${s.days} / ${hours2(s.minutes)}`,
+        s.absenceDays.VACATION ? `${s.absenceDays.VACATION} / ${hours2(s.absenceMins.VACATION || 0)}` : "",
+        days(s, "SICK"), days(s, "CARE"), days(s, "COMP_OFF"), days(s, "UNPAID"),
+        h(s.absenceMins.DOCTOR || 0), h(s.absenceMins.DOCTOR_FAMILY || 0),
+        h(sur.night), h(sur.saturday), h(sur.sunday), h(sur.holiday), h(sur.overtime), h(s.nightShiftMinutes),
+        left != null ? decimal(left) : "–",
+      ]);
+    }
+    w.endTable();
+  }
+
+  if (partTime.length) {
+    w.gap(12);
+    w.text(`${WORKER_TYPES.PART_TIME[1]} (dohody)`, STYLES.bold);
+    w.tableHeader(PART_TIME_COLUMNS);
+    for (const s of partTime) {
+      const sur = s.surcharges;
+      w.row([s.driver.name, String(s.days), hours2(s.minutes), h(sur.night), h(sur.saturday), h(sur.sunday), h(sur.holiday),
+        money(s.driver.hourlyRate), money(s.amount)]);
+    }
+    w.endTable();
+    w.text(`Spolu ${hours2(partTime.reduce((t, s) => t + s.minutes, 0))} h · ${money(partTime.reduce((t, s) => t + s.amount, 0))} €`, STYLES.bold);
+  }
+
+  const ok = absences.filter(approved)
+    .sort((a, b) => collator.compare(names.get(a.driverId), names.get(b.driverId)) || a.from.localeCompare(b.from));
+  if (ok.length) {
+    w.gap(12);
+    w.text("Neprítomnosti", STYLES.bold);
+    for (const a of ok) {
+      const amount = a.hours != null ? `${decimal(a.hours)} h` : `${workDays(workingDaysIn(a, y, m))} v mesiaci`;
+      w.text(`${names.get(a.driverId)} – ${ABSENCES[a.type] || a.type}: ${dmy(parseDate(a.from))} – ${dmy(parseDate(a.to))} (${amount})`
+        + (a.note ? ` · ${a.note}` : ""), STYLES.normal);
+    }
+  }
+
+  const pending = absences.filter((a) => a.status === "PENDING").length;
+  const running = shifts.filter((s) => !s.end).length;
+  const later = shifts.filter((s) => s.enteredAt && s.end).length;
+  const warnings = [
+    pending ? `Žiadosti o voľno čakajú na schválenie (${pending}) – nie sú započítané.` : "",
+    running ? `Neukončené smeny (${running}) nie sú započítané.` : "",
+    later ? `Smeny doplnené vodičom dodatočne: ${later} – skontrolujte ich v aplikácii.` : "",
+  ].filter(Boolean);
+  if (warnings.length) {
+    w.gap(12);
+    w.text("Upozornenia", STYLES.bold);
+    warnings.forEach((text) => w.text(`• ${text}`, STYLES.normal));
+  }
+
+  w.gap(12);
+  w.text("Hodiny sú v desatinnom tvare. Fond = pracovné dni × úväzok / 5, dovolenka v hodinách = dni × úväzok / 5, "
+    + "nadčas = práca nad 8 h v jednej smene, nočná = smeny, ktoré vodič označil ako nočné (vlastná sadzba firmy). "
+    + `Lekár / sprevádzanie rodinného príslušníka v hodinách (nárok ${DOCTOR_DAYS} dní ročne na každé).`, STYLES.small);
+  w.text(`Zostatok dovolenky k ${dmy(last)} vrátane čerpania v tomto mesiaci. Vytvorené v aplikácii Libreta ${dmy(new Date())}`, STYLES.small);
+  return w.toBlob();
+}
 
 // ---------- start ----------
 
