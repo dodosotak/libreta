@@ -239,16 +239,20 @@ class RouteMapActivity : AppCompatActivity() {
         val run = { start: LatLng? ->
             Thread {
                 val points = listOfNotNull(start) + stops.map { it.point!! }
-                val seconds = RouteMatrix.seconds(points)
+                val times = RouteMatrix.times(points)
                 val now = LocalTime.now().let { it.hour * 60 + it.minute }
                 val order = RoutePlanner.order(
                     stops.map { d -> deliveryWindow(d.title).let { RoutePlanner.Stop(d.point!!, it?.first, it?.second) } },
-                    hasStart = start != null, seconds = seconds, startMinute = now,
+                    hasStart = start != null, seconds = times.seconds, startMinute = now,
                 )
                 runOnUiThread {
                     if (isDestroyed) return@runOnUiThread
                     Repo.setRouteOrder(order.map { stops[it] } + rest)
-                    Toast.makeText(this, "Trasa prepočítaná.", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(
+                        this,
+                        if (times.road) "Trasa prepočítaná." else "Trasa prepočítaná len odhadom – služba ciest neodpovedala, skúste neskôr znova.",
+                        if (times.road) Toast.LENGTH_SHORT else Toast.LENGTH_LONG,
+                    ).show()
                 }
             }.start()
         }

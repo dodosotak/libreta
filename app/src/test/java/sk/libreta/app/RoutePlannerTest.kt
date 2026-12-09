@@ -74,6 +74,13 @@ class RoutePlannerTest {
     }
 
     @Test
+    fun sameAddressReadTwiceHasTheSameKey() {
+        val key = RouteMatrix.placeKey("Kostolná 133/4", "044 13", "Valaliky")
+        assertEquals(key, RouteMatrix.placeKey(" kostolná  133 / 4", "04413", "VALALIKY "))
+        assertEquals(false, key == RouteMatrix.placeKey("Kostolná 133/5", "044 13", "Valaliky"))
+    }
+
+    @Test
     fun readsTheWindowFromTheTitle() {
         assertEquals(8 * 60 to 12 * 60, deliveryWindow("Revúca · 8:00–12:00"))
         assertEquals(null, deliveryWindow("Sinsay, Cropp"))

@@ -40,6 +40,7 @@ object MapUi {
     const val GREEN = 0xFF2E7D32.toInt()
     const val RED = 0xFFC62828.toInt()
     const val GREY = 0xFF8A8F98.toInt()
+    const val ORANGE = 0xFFEF6C00.toInt()
 
     fun point(p: LatLng) = MapPoint(p.lat, p.lng)
 

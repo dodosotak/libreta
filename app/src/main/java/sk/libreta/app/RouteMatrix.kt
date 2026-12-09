@@ -27,6 +27,17 @@ object RouteMatrix {
     /** A street found farther than this from the centre of its town is the same street name in another town. */
     private const val MAX_FROM_TOWN_M = 20_000.0
 
+    /**
+     * The key of an address in the remembered places: lower case, single spaces, the zip without its space – so the
+     * same address read twice (OCR spacing, capitals) finds the same remembered point.
+     */
+    fun placeKey(street: String, zip: String, city: String): String {
+        val text = listOf(street, zip.filter { it.isDigit() }, city).joinToString("|") {
+            it.lowercase(Locale("sk", "SK")).replace(Regex("""\s+"""), " ").replace(Regex("""\s*([,/])\s*"""), "$1").trim(' ', ',')
+        }
+        return java.security.MessageDigest.getInstance("SHA-1").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
+    }
+
     /** Towns already looked up (a sheet repeats them). */
     private val towns = java.util.Collections.synchronizedMap(HashMap<String, LatLng?>())
 
@@ -77,21 +88,27 @@ object RouteMatrix {
         }
     }
 
-    /** Driving times in seconds between all [points]; straight-line guesses when the router can't be reached. */
-    fun seconds(points: List<LatLng>): Array<DoubleArray> {
-        if (points.size < 2) return RoutePlanner.straightLineSeconds(points)
-        return try {
-            val json = JSONObject(get("$OSRM/table/v1/driving/${coords(points)}?annotations=duration"))
-            val rows = json.getJSONArray("durations")
-            val straight = RoutePlanner.straightLineSeconds(points)
-            Array(points.size) { i ->
-                val row = rows.getJSONArray(i)
-                DoubleArray(points.size) { j -> if (row.isNull(j)) straight[i][j] else row.getDouble(j) }
+    /** Travel times in seconds between points; [road] false = guessed from straight lines (the router did not answer). */
+    class Times(val seconds: Array<DoubleArray>, val road: Boolean)
+
+    /** Driving times between all [points]; asks the router twice, then guesses from straight lines. */
+    fun times(points: List<LatLng>): Times {
+        if (points.size < 2) return Times(RoutePlanner.straightLineSeconds(points), true)
+        val straight = RoutePlanner.straightLineSeconds(points)
+        repeat(2) { attempt ->
+            try {
+                val json = JSONObject(get("$OSRM/table/v1/driving/${coords(points)}?annotations=duration"))
+                val rows = json.getJSONArray("durations")
+                return Times(Array(points.size) { i ->
+                    val row = rows.getJSONArray(i)
+                    DoubleArray(points.size) { j -> if (row.isNull(j)) straight[i][j] else row.getDouble(j) }
+                }, true)
+            } catch (e: Exception) {
+                Log.w("Libreta", "osrm table (attempt ${attempt + 1})", e)
+                if (attempt == 0) Thread.sleep(1500)
             }
-        } catch (e: Exception) {
-            Log.w("Libreta", "osrm table", e)
-            RoutePlanner.straightLineSeconds(points)
         }
+        return Times(straight, false)
     }
 
     /** The road line through [points] in order, for drawing; null without the router (the map draws straight lines). */

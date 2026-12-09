@@ -64,6 +64,10 @@
             android:parentActivityName=".DeliveriesActivity" />
 
         <activity
+            android:name=".ScanPreviewActivity"
+            android:label="Skontrolujte trasu" />
+
+        <activity
             android:name=".VehiclesActivity"
             android:parentActivityName=".MainActivity" />
 

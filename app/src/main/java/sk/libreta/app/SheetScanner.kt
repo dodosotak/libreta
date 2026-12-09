@@ -69,6 +69,12 @@ class SheetScanner(
     private val pickImage = caller.registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) read(uri) else if (found.isNotEmpty()) review()
     }
+    /** The plan shown on the map ([ScanPreviewActivity]) and who gets it. */
+    private var planned: ScanPlan? = null
+    private var plannedFor: Target? = null
+    private val preview = caller.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        afterPreview(it.resultCode == android.app.Activity.RESULT_OK)
+    }
     private var afterPermission: (() -> Unit)? = null
     private val askLocation = caller.registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         afterPermission?.invoke()
@@ -275,9 +281,6 @@ class SheetScanner(
         askLocation.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
     }
 
-    /** Where the route starts: here (this phone), the depot, or – when neither is found – the first stop. */
-    private enum class Start { HERE, DEPOT, NONE }
-
     private fun plan(stops: List<ScannedStop>, target: Target) {
         val act = activity
         val progress = Progress(act, if (target.fromHere) "Zisťujem, kde ste…" else "Hľadám sklad na mape…")
@@ -285,32 +288,32 @@ class SheetScanner(
         val run = { here: LatLng? ->
             Thread {
                 val depot = if (here == null) RouteMatrix.geocode(act.applicationContext, DEPOT_STREET, DEPOT_ZIP, DEPOT_CITY)?.point else null
-                val start = here ?: depot
-                val startKind = when {
-                    here != null -> Start.HERE
-                    depot != null -> Start.DEPOT
-                    else -> Start.NONE
-                }
-                val points = stops.mapIndexed { i, s ->
-                    ui { progress.text("Hľadám adresy na mape (${i + 1}/${stops.size})…") }
-                    RouteMatrix.geocode(act.applicationContext, s.street, s.zip, s.city)
-                }
-                ui { progress.text("Počítam najlepšiu trasu…") }
-                val onMap = stops.indices.filter { points[it] != null }
-                val all = listOfNotNull(start) + onMap.map { points[it]!!.point }
-                val seconds = RouteMatrix.seconds(all)
                 // The run starts now only when it is today's; a sheet scanned ahead (another day, or the evening before)
                 // starts in the morning – otherwise every window looks missed and the order chases them instead of the road.
                 val clock = LocalTime.now().let { it.hour * 60 + it.minute }
                 val now = if (workDay() == LocalDate.now()) maxOf(clock, DAY_START) else DAY_START
-                val order = RoutePlanner.order(
-                    onMap.map { RoutePlanner.Stop(points[it]!!.point, stops[it].windowFrom, stops[it].windowTo) },
-                    hasStart = start != null, seconds = seconds, startMinute = now,
-                ).map { onMap[it] }
-                val missing = stops.indices.filter { points[it] == null }
+                val plan = ScanPlan(
+                    stops, start = here ?: depot,
+                    startText = when {
+                        here != null -> "Trasa odtiaľto"
+                        depot != null -> "Trasa od skladu"
+                        else -> "Začiatok nie je známy"
+                    },
+                    startLabel = if (here != null) "Štart" else "Sklad",
+                    startMinute = now, saveLabel = target.label,
+                )
+                stops.indices.forEach { i ->
+                    ui { progress.text("Hľadám adresy na mape (${i + 1}/${stops.size})…") }
+                    plan.locate(act.applicationContext, i)
+                }
+                ui { progress.text("Počítam najlepšiu trasu…") }
+                plan.reorder()
                 ui {
                     progress.dismiss()
-                    confirm(stops, points, order + missing, missing, startKind, target)
+                    planned = plan
+                    plannedFor = target
+                    ScanPreviewActivity.current = plan
+                    preview.launch(android.content.Intent(act, ScanPreviewActivity::class.java))
                 }
             }.start()
         }
@@ -321,47 +324,36 @@ class SheetScanner(
         }
     }
 
-    private fun confirm(
-        stops: List<ScannedStop>, points: List<RouteMatrix.Found?>, order: List<Int>, missing: List<Int>, start: Start, target: Target,
-    ) {
-        val lines = order.mapIndexed { n, i ->
-            val s = stops[i]
-            val mark = when {
-                points[i] == null -> "  ⚠ nenájdená na mape"
-                points[i]!!.approximate -> "  ⚠ len obec"
-                else -> ""
+    /** Back from the map: saved, or back to the list (address corrections made on the map are kept). */
+    private fun afterPreview(ok: Boolean) {
+        val plan = planned ?: return
+        val target = plannedFor ?: return
+        planned = null
+        plannedFor = null
+        ScanPreviewActivity.current = null
+        if (ok) return save(plan, target)
+        plan.stops.forEachIndexed { k, s ->
+            val old = plan.original[k]
+            val at = found.indexOfFirst { key(it) == key(old) }
+            if (at >= 0 && s != old) {
+                chosen.remove(key(old))
+                found[at] = s
+                chosen[key(s)] = true
             }
-            "${n + 1}. ${s.title}$mark"
         }
-        val message = buildString {
-            append(
-                when (start) {
-                    Start.HERE -> "Trasa odtiaľto:\n\n"
-                    Start.DEPOT -> "Trasa od skladu ($DEPOT_STREET, $DEPOT_CITY):\n\n"
-                    Start.NONE -> "Trasa (začiatok nie je známy, začína prvou zastávkou):\n\n"
-                }
-            )
-            append(lines.joinToString("\n"))
-            if (missing.isNotEmpty()) append("\n\nAdresy, ktoré sa nenašli, sú na konci – navigujte k nim podľa adresy.")
-        }
-        MaterialAlertDialogBuilder(activity)
-            .setTitle("Najlepšia trasa")
-            .setIcon(R.drawable.ic_map)
-            .setMessage(message)
-            .setPositiveButton(target.label) { _, _ -> save(stops, points, order, target) }
-            .setNegativeButton("Späť") { _, _ -> review() }
-            .setCancelable(false)
-            .show()
+        review()
     }
 
-    private fun save(stops: List<ScannedStop>, points: List<RouteMatrix.Found?>, order: List<Int>, target: Target) {
+    private fun save(plan: ScanPlan, target: Target) {
         val act = activity
-        val deliveries = order.map { i ->
-            val s = stops[i]
+        plan.remember()
+        val deliveries = plan.order.map { i ->
+            val s = plan.stops[i]
+            val spot = plan.spots[i]
             Delivery(
                 date = workDay(), title = s.title.ifBlank { s.address }, place = s.address,
-                note = s.note + if (points[i]?.approximate == true) " · poloha na mape len podľa obce" else "",
-                phone = s.phone, lat = points[i]?.point?.lat, lng = points[i]?.point?.lng, ref = s.ref, scanned = true,
+                note = s.note + if (spot?.approximate == true) " · poloha na mape len podľa obce" else "",
+                phone = s.phone, lat = spot?.point?.lat, lng = spot?.point?.lng, ref = s.ref, scanned = true,
             )
         }
         val progress = Progress(act, "Ukladám…")
@@ -391,9 +383,9 @@ class SheetScanner(
     }
 
     private companion object {
-        /** Where the IKEA runs are loaded (the sheet's sender) – the start of a route planned for another driver. */
         /** When a run planned ahead starts: 7:00. */
         private const val DAY_START = 7 * 60
+        /** Where the IKEA runs are loaded (the sheet's sender) – the start of a route planned for another driver. */
         const val DEPOT_STREET = "Vodomeračská 1"
         const val DEPOT_ZIP = "040 11"
         const val DEPOT_CITY = "Košice"

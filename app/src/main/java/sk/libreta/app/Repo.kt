@@ -617,6 +617,34 @@ object Repo {
             }
     }
 
+    // ---- Remembered places: addresses already found (or placed by hand) on the map, so they land there next time ----
+
+    private val places get() = db.collection("places")
+
+    /** A remembered point: [manual] = placed by hand on the map (a found one never replaces it). */
+    data class Place(val point: LatLng, val manual: Boolean)
+
+    /** The remembered point of [key] ([RouteMatrix.placeKey]); blocking – call off the main thread. Null when unknown or offline. */
+    fun rememberedPlace(key: String): Place? = try {
+        val doc = com.google.android.gms.tasks.Tasks.await(places.document(key).get(), 5, java.util.concurrent.TimeUnit.SECONDS)
+        val lat = doc.getDouble("lat")
+        val lng = doc.getDouble("lng")
+        if (lat == null || lng == null) null else Place(LatLng(lat, lng), doc.getBoolean("manual") == true)
+    } catch (e: Exception) {
+        Log.w("Libreta", "rememberedPlace", e)
+        null
+    }
+
+    /** Remembers [point] for the address [key]; [address] is stored as text only to be readable in the console. */
+    fun rememberPlace(key: String, address: String, point: LatLng, manual: Boolean) {
+        places.document(key).set(
+            mapOf(
+                "address" to address.take(200), "lat" to point.lat, "lng" to point.lng, "manual" to manual,
+                "at" to FieldValue.serverTimestamp(),
+            )
+        ).addOnFailureListener { Log.w("Libreta", "rememberPlace", it) }
+    }
+
     /** The driver re-plans the route: [route] (own deliveries on the way) gets this order. */
     fun setRouteOrder(route: List<Delivery>) {
         val batch = db.batch()

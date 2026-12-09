@@ -217,6 +217,22 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/drivers/$(id)).data.uid == request.auth.uid;
     }
 
+    // Remembered places: an address found on the map (or placed by hand) so it lands on the same spot next time.
+    // Only the address and a point – no names or phone numbers. The owner and active drivers' phones read and write
+    // them; a found point never replaces one placed by hand.
+    match /places/{key} {
+      allow read: if isOwner() || isActiveDriverPhone();
+      allow create, update: if (isOwner() || isActiveDriverPhone())
+        && request.resource.data.keys().hasOnly(['address', 'lat', 'lng', 'manual', 'at'])
+        && request.resource.data.address is string && request.resource.data.address.size() <= 200
+        && request.resource.data.lat is number && request.resource.data.lat >= -90 && request.resource.data.lat <= 90
+        && request.resource.data.lng is number && request.resource.data.lng >= -180 && request.resource.data.lng <= 180
+        && request.resource.data.manual is bool
+        && request.resource.data.at == request.time
+        && (resource == null || resource.data.manual != true || request.resource.data.manual == true);
+      allow delete: if isOwner();
+    }
+
     match /joinCodes/{code} {
       allow get: if signedIn();
       allow list: if isOffice();
