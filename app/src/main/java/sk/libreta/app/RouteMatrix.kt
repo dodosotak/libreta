@@ -24,36 +24,53 @@ object RouteMatrix {
     /** A found place; [approximate] when only the town (not the street) was found. */
     data class Found(val point: LatLng, val approximate: Boolean)
 
-    /** Street first, then without the house number's second part ("133/4" → "133"), then only the town. */
+    /** A street found farther than this from the centre of its town is the same street name in another town. */
+    private const val MAX_FROM_TOWN_M = 20_000.0
+
+    /** Towns already looked up (a sheet repeats them). */
+    private val towns = java.util.Collections.synchronizedMap(HashMap<String, LatLng?>())
+
+    /**
+     * Street first, then without the house number's second part ("133/4" → "133"), then only the town.
+     * A street must lie near its town: the geocoders like to answer with the same street name elsewhere in Slovakia,
+     * and one such stop drags the whole route out of shape.
+     */
     fun geocode(context: Context, street: String, zip: String, city: String): Found? {
         val town = listOf(zip, city).filter { it.isNotBlank() }.joinToString(" ")
+        val townPoint = if (city.isBlank()) null else {
+            val q = listOf(town, "Slovensko").joinToString(", ")
+            towns[q] ?: find(context, q, null).also { if (it != null) towns[q] = it }
+        }
         val exact = listOf(
             listOf(street, town, "Slovensko"),
             listOf(street.replace(Regex("""(\d+)/\d+\w?"""), "$1"), town, "Slovensko"),
             listOf(street, city, "Slovensko"),
         ).map { parts -> parts.filter { it.isNotBlank() }.joinToString(", ") }.distinct()
-        if (street.isNotBlank()) for (q in exact) find(context, q)?.let { return Found(it, false) }
-        if (city.isNotBlank()) find(context, listOf(town, "Slovensko").joinToString(", "))?.let { return Found(it, true) }
-        return null
+        if (street.isNotBlank()) for (q in exact) find(context, q, townPoint)?.let { return Found(it, false) }
+        return townPoint?.let { Found(it, true) }
     }
 
-    private fun find(context: Context, query: String): LatLng? {
+    /** The first place found for [query]; with [near], the nearest one within [MAX_FROM_TOWN_M] of it (else null). */
+    private fun find(context: Context, query: String, near: LatLng?): LatLng? {
+        fun pick(found: List<LatLng>): LatLng? =
+            if (near == null) found.firstOrNull()
+            else found.map { it to RoutePlanner.meters(it, near) }.filter { it.second <= MAX_FROM_TOWN_M }.minByOrNull { it.second }?.first
         if (Geocoder.isPresent()) {
             try {
                 @Suppress("DEPRECATION")
-                Geocoder(context, Locale("sk", "SK")).getFromLocationName(query, 1)?.firstOrNull()
-                    ?.let { return LatLng(it.latitude, it.longitude) }
+                Geocoder(context, Locale("sk", "SK")).getFromLocationName(query, 5)
+                    ?.let { list -> pick(list.map { LatLng(it.latitude, it.longitude) }) }
+                    ?.let { return it }
             } catch (e: Exception) {
                 Log.w("Libreta", "geocoder", e)
             }
         }
         return try {
-            val url = "https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=sk,cz&q=" + URLEncoder.encode(query, "UTF-8")
+            val url = "https://nominatim.openstreetmap.org/search?format=json&limit=5&countrycodes=sk,cz&q=" + URLEncoder.encode(query, "UTF-8")
             // Nominatim allows one request a second.
             Thread.sleep(1100)
             val array = JSONArray(get(url))
-            if (array.length() == 0) null
-            else array.getJSONObject(0).let { LatLng(it.getString("lat").toDouble(), it.getString("lon").toDouble()) }
+            pick(List(array.length()) { i -> array.getJSONObject(i).let { LatLng(it.getString("lat").toDouble(), it.getString("lon").toDouble()) } })
         } catch (e: Exception) {
             Log.w("Libreta", "nominatim", e)
             null

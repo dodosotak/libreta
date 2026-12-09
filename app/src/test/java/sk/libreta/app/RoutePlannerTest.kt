@@ -46,6 +46,26 @@ class RoutePlannerTest {
     }
 
     @Test
+    fun manyStopsFindTheShortest() {
+        // 10 stops: more than are all tried, few enough to check against every order.
+        for (seed in 1..6) {
+            val random = java.util.Random(seed.toLong())
+            val stops = List(10) { RoutePlanner.Stop(LatLng(48.4 + random.nextDouble() * 0.6, 20.2 + random.nextDouble() * 1.4)) }
+            val points = listOf(kosice) + stops.map { it.point }
+            val seconds = RoutePlanner.straightLineSeconds(points)
+            fun length(order: List<Int>) = (listOf(-1) + order).zipWithNext { a, b -> seconds[a + 1][b + 1] }.sum()
+            var shortest = Double.MAX_VALUE
+            fun all(prefix: List<Int>, left: List<Int>) {
+                if (left.isEmpty()) { shortest = minOf(shortest, length(prefix)); return }
+                for (x in left) all(prefix + x, left - x)
+            }
+            all(emptyList(), stops.indices.toList())
+            val found = length(RoutePlanner.order(stops, true, seconds, 7 * 60))
+            assertEquals("seed $seed", shortest, found, 1.0)
+        }
+    }
+
+    @Test
     fun withoutStartAnyOrderIsValid() {
         val stops = listOf(slanec, revuca, valaliky).map { RoutePlanner.Stop(it) }
         val order = plan(null, stops)

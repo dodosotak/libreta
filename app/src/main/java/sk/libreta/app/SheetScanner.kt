@@ -299,7 +299,10 @@ class SheetScanner(
                 val onMap = stops.indices.filter { points[it] != null }
                 val all = listOfNotNull(start) + onMap.map { points[it]!!.point }
                 val seconds = RouteMatrix.seconds(all)
-                val now = LocalTime.now().let { it.hour * 60 + it.minute }
+                // The run starts now only when it is today's; a sheet scanned ahead (another day, or the evening before)
+                // starts in the morning – otherwise every window looks missed and the order chases them instead of the road.
+                val clock = LocalTime.now().let { it.hour * 60 + it.minute }
+                val now = if (workDay() == LocalDate.now()) maxOf(clock, DAY_START) else DAY_START
                 val order = RoutePlanner.order(
                     onMap.map { RoutePlanner.Stop(points[it]!!.point, stops[it].windowFrom, stops[it].windowTo) },
                     hasStart = start != null, seconds = seconds, startMinute = now,
@@ -389,6 +392,8 @@ class SheetScanner(
 
     private companion object {
         /** Where the IKEA runs are loaded (the sheet's sender) – the start of a route planned for another driver. */
+        /** When a run planned ahead starts: 7:00. */
+        private const val DAY_START = 7 * 60
         const val DEPOT_STREET = "Vodomeračská 1"
         const val DEPOT_ZIP = "040 11"
         const val DEPOT_CITY = "Košice"

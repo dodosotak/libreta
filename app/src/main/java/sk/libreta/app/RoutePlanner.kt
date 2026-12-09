@@ -23,7 +23,7 @@ object RoutePlanner {
     /** A minute late costs as much as this many minutes of driving. */
     private const val LATE_WEIGHT = 5.0
     /** Up to this many stops every order is tried; above it a good order is searched for. */
-    private const val EXACT_UP_TO = 8
+    private const val EXACT_UP_TO = 9
 
     /**
      * The best order of [stops] as indices into [stops].
@@ -63,38 +63,64 @@ object RoutePlanner {
             return best.toList()
         }
 
-        // Nearest neighbour, then improve by reversing pieces (2-opt) and moving single stops until nothing helps.
-        val left = stops.indices.toMutableSet()
-        val route = mutableListOf<Int>()
-        var at = if (hasStart) 0 else -1
-        while (left.isNotEmpty()) {
-            val next = if (at < 0) left.first() else left.minBy { seconds[at][it + offset] }
-            route += next
-            left -= next
-            at = next + offset
+        // Several starting orders (nearest neighbour and a few shuffles), each improved until nothing helps; the best wins.
+        // One start alone often gets stuck in a local optimum, which shows as a route that is visibly not the shortest.
+        val nearest = run {
+            val left = stops.indices.toMutableSet()
+            val route = mutableListOf<Int>()
+            var at = if (hasStart) 0 else -1
+            while (left.isNotEmpty()) {
+                val next = if (at < 0) left.first() else left.minBy { seconds[at][it + offset] }
+                route += next
+                left -= next
+                at = next + offset
+            }
+            route.toIntArray()
         }
-        var best = route.toIntArray()
+        val random = java.util.Random(stops.size.toLong())
+        val starts = listOf(nearest) + List(if (stops.size <= 30) 7 else 3) {
+            stops.indices.shuffled(random).toIntArray()
+        }
+        var best = nearest
+        var bestCost = Double.MAX_VALUE
+        for (s in starts) {
+            val route = improve(s, ::cost)
+            val c = cost(route)
+            if (c < bestCost) { best = route; bestCost = c }
+        }
+        return best.toList()
+    }
+
+    /**
+     * Local search: reverse a piece (2-opt) and move a piece of 1–3 stops elsewhere, as is or reversed (or-opt),
+     * as long as the route gets shorter.
+     */
+    private fun improve(start: IntArray, cost: (IntArray) -> Double): IntArray {
+        var best = start
         var bestCost = cost(best)
+        val n = best.size
         var improved = true
         var rounds = 0
-        while (improved && rounds++ < 100) {
+        while (improved && rounds++ < 200) {
             improved = false
-            for (i in 0 until best.size - 1) for (j in i + 1 until best.size) {
+            for (i in 0 until n - 1) for (j in i + 1 until n) {
                 val candidate = best.copyOf().also { it.reverse(i, j + 1) }
                 val c = cost(candidate)
                 if (c < bestCost - 0.5) { best = candidate; bestCost = c; improved = true }
             }
-            for (i in best.indices) for (j in best.indices) {
+            for (len in 1..minOf(3, n - 1)) for (i in 0..n - len) for (j in 0..n - len) {
                 if (i == j) continue
-                val list = best.toMutableList()
-                val moved = list.removeAt(i)
-                list.add(j, moved)
-                val candidate = list.toIntArray()
-                val c = cost(candidate)
-                if (c < bestCost - 0.5) { best = candidate; bestCost = c; improved = true }
+                for (flip in if (len == 1) listOf(false) else listOf(false, true)) {
+                    val list = best.toMutableList()
+                    val piece = List(len) { list.removeAt(i) }.let { if (flip) it.reversed() else it }
+                    list.addAll(j, piece)
+                    val candidate = list.toIntArray()
+                    val c = cost(candidate)
+                    if (c < bestCost - 0.5) { best = candidate; bestCost = c; improved = true }
+                }
             }
         }
-        return best.toList()
+        return best
     }
 
     /** Heap's algorithm – calls [visit] with every order of 0 until [n] (the array is reused). */
