@@ -41,47 +41,57 @@ object RouteMatrix {
     /** Towns already looked up (a sheet repeats them). */
     private val towns = java.util.Collections.synchronizedMap(HashMap<String, LatLng?>())
 
+    /** A place a geocoder answered: [precise] = a street or a house, not only a town or a region. */
+    private data class Hit(val point: LatLng, val precise: Boolean)
+
     /**
      * Street first, then without the house number's second part ("133/4" → "133"), then only the town.
-     * A street must lie near its town: the geocoders like to answer with the same street name elsewhere in Slovakia,
-     * and one such stop drags the whole route out of shape.
+     * A street hit counts only when the geocoder really found the street: for a street it doesn't know (often a word the
+     * OCR misread) it answers with the town or the region instead, and that must not pass for the address. It must also
+     * lie near its town – the geocoders like to answer with the same street name elsewhere in Slovakia.
      */
     fun geocode(context: Context, street: String, zip: String, city: String): Found? {
         val town = listOf(zip, city).filter { it.isNotBlank() }.joinToString(" ")
         val townPoint = if (city.isBlank()) null else {
             val q = listOf(town, "Slovensko").joinToString(", ")
-            towns[q] ?: find(context, q, null).also { if (it != null) towns[q] = it }
+            towns[q] ?: find(context, q, null, streetLevel = false)?.point.also { if (it != null) towns[q] = it }
         }
         val exact = listOf(
             listOf(street, town, "Slovensko"),
             listOf(street.replace(Regex("""(\d+)/\d+\w?"""), "$1"), town, "Slovensko"),
             listOf(street, city, "Slovensko"),
         ).map { parts -> parts.filter { it.isNotBlank() }.joinToString(", ") }.distinct()
-        if (street.isNotBlank()) for (q in exact) find(context, q, townPoint)?.let { return Found(it, false) }
+        if (street.isNotBlank()) for (q in exact) find(context, q, townPoint, streetLevel = true)?.let { return Found(it.point, false) }
         return townPoint?.let { Found(it, true) }
     }
 
-    /** The first place found for [query]; with [near], the nearest one within [MAX_FROM_TOWN_M] of it (else null). */
-    private fun find(context: Context, query: String, near: LatLng?): LatLng? {
-        fun pick(found: List<LatLng>): LatLng? =
-            if (near == null) found.firstOrNull()
-            else found.map { it to RoutePlanner.meters(it, near) }.filter { it.second <= MAX_FROM_TOWN_M }.minByOrNull { it.second }?.first
+    /**
+     * The geocoders' best answer for [query]: the first one (they rank by how well it matches), with [streetLevel] only a
+     * street or a house, with [near] only within [MAX_FROM_TOWN_M] of it. Null when none fits.
+     */
+    private fun find(context: Context, query: String, near: LatLng?, streetLevel: Boolean): Hit? {
+        fun pick(found: List<Hit>): Hit? = found.firstOrNull { hit ->
+            (!streetLevel || hit.precise) && (near == null || RoutePlanner.meters(hit.point, near) <= MAX_FROM_TOWN_M)
+        }
         if (Geocoder.isPresent()) {
             try {
                 @Suppress("DEPRECATION")
                 Geocoder(context, Locale("sk", "SK")).getFromLocationName(query, 5)
-                    ?.let { list -> pick(list.map { LatLng(it.latitude, it.longitude) }) }
+                    ?.let { list -> pick(list.map { Hit(LatLng(it.latitude, it.longitude), it.thoroughfare != null || it.subThoroughfare != null) }) }
                     ?.let { return it }
             } catch (e: Exception) {
                 Log.w("Libreta", "geocoder", e)
             }
         }
         return try {
-            val url = "https://nominatim.openstreetmap.org/search?format=json&limit=5&countrycodes=sk,cz&q=" + URLEncoder.encode(query, "UTF-8")
+            val url = "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&countrycodes=sk,cz&q=" + URLEncoder.encode(query, "UTF-8")
             // Nominatim allows one request a second.
             Thread.sleep(1100)
             val array = JSONArray(get(url))
-            pick(List(array.length()) { i -> array.getJSONObject(i).let { LatLng(it.getString("lat").toDouble(), it.getString("lon").toDouble()) } })
+            // place_rank 26 = a street, 30 = a house; lower ranks are towns, parts of towns and regions.
+            pick(List(array.length()) { i ->
+                array.getJSONObject(i).let { Hit(LatLng(it.getString("lat").toDouble(), it.getString("lon").toDouble()), it.optInt("place_rank") >= 26) }
+            })
         } catch (e: Exception) {
             Log.w("Libreta", "nominatim", e)
             null
