@@ -117,7 +117,8 @@ button {
   background: linear-gradient(45deg, #022b6b, #1565c0);
   color: #fff;
 }
-.topbar h1 { flex: 1; margin: 0; font-size: 20px; }
+.topbar h1 { flex: 1; margin: 0; font-size: 20px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topbar-logo { height: 32px; width: auto; flex: none; }
 .icon-button {
   background: none;
   color: inherit;

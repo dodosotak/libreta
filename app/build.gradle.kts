@@ -27,8 +27,8 @@ android {
         applicationId = "sk.libreta.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 26
-        versionName = "1.25"
+        versionCode = 27
+        versionName = "1.26"
 
         manifestPlaceholders["mapsApiKey"] = mapsApiKey
 

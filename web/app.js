@@ -14,6 +14,22 @@ import { PdfWriter, STYLES } from "./pdf.js";
 
 const LOCAL = location.hostname === "localhost" || location.hostname === "127.0.0.1";
 
+// Logo for the time of year – same rules as SeasonLogo.kt in the Android app.
+function seasonLogo(date = new Date()) {
+  const y = date.getFullYear(), m = date.getMonth() + 1, d = date.getDate();
+  const advent = new Date(y, 10, 27);
+  advent.setDate(27 + (7 - advent.getDay()) % 7); // first Sunday on or after 27 November
+  const day = new Date(y, m - 1, d);
+  if (day >= advent || m === 1 && d <= 6) return "vianoce";
+  const md = m * 100 + d;
+  if (md < 321) return "zima";
+  if (md < 621) return "jar";
+  if (md < 923) return "leto";
+  if (md < 1221) return "jesen";
+  return "zima";
+}
+for (const img of document.querySelectorAll(".season-logo")) img.src = `icons/season/${seasonLogo()}.webp`;
+
 const app = initializeApp({
   apiKey: "AIzaSyBX0YmxiWuFI3CB-kJcg7dDx0Lpl_4bwyw",
   authDomain: "libreta-sklad.firebaseapp.com",

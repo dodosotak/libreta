@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
@@ -47,7 +48,9 @@ class StartActivity : AppCompatActivity() {
 
         // Drivers shouldn't see the owner login; the owner long-presses the logo to show it.
         val owner = findViewById<View>(R.id.owner)
-        findViewById<View>(R.id.logo).setOnLongClickListener {
+        val logo = findViewById<ImageView>(R.id.logo)
+        logo.setImageResource(SeasonLogo.forDate())
+        logo.setOnLongClickListener {
             owner.visibility = if (owner.visibility == View.VISIBLE) View.GONE else View.VISIBLE
             true
         }

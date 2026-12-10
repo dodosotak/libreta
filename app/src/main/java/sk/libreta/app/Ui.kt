@@ -136,7 +136,9 @@ fun monthEntries(shifts: List<Shift>, absences: List<Absence>): List<Any> =
  * (Android 15+ always draws apps edge-to-edge). Expects R.id.screen as root with an included R.layout.toolbar.
  */
 fun AppCompatActivity.setupScreen(padBottom: Boolean) {
-    setSupportActionBar(findViewById(R.id.toolbar))
+    val toolbar = findViewById<androidx.appcompat.widget.Toolbar>(R.id.toolbar)
+    toolbar.logo = SeasonLogo.toolbar(this)
+    setSupportActionBar(toolbar)
     val appBar = findViewById<View>(R.id.appbar)
     ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.screen)) { v, insets ->
         val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
