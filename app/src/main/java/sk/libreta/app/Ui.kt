@@ -110,6 +110,7 @@ fun bindShiftRow(row: RowHolder, shift: Shift, office: Boolean) {
         if (office || shift.night != null) (if (Payroll.isNightShift(shift)) "🌙 nočná" else "☀ denná") else null,
         shift.note.ifBlank { null },
         shift.enteredAt?.let { if (office) "✎ doplnil vodič ${it.format(Fmt.DATE)}" else "✎ doplnená dodatočne" },
+        shift.editedText?.let { if (office) "✎ $it" else "✎ čas opravený" },
         if (office && shift.loggedLate) "⚠ v telefóne zapísané o " + listOfNotNull(shift.startLoggedAt, shift.endLoggedAt)
             .joinToString(" / ") { it.format(Fmt.TIME) } else null,
     ).joinToString(" · ")

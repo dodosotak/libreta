@@ -241,6 +241,7 @@ a.call-button { display: inline-block; text-decoration: none; border-radius: 12p
 .entries .sub { color: var(--muted); font-size: 14px; }
 .entries .value { font-weight: 600; white-space: nowrap; }
 .entries .request { opacity: .6; cursor: pointer; }
+.entries [data-shift] { cursor: pointer; }
 .empty { color: var(--muted); text-align: center; }
 .offline {
   position: fixed;

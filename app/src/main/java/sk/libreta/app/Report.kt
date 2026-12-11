@@ -159,6 +159,7 @@ object Report {
             val warnings = listOfNotNull(
                 if (shift.loggedLate) "čas v telefóne nesedí so serverom" else null,
                 shift.enteredAt?.let { "doplnil vodič dodatočne ${it.format(Fmt.DATE)}" },
+                shift.editedText,
             ).joinToString(", ")
             row(
                 driver.name, driver.type.label, shift.start.format(Fmt.DATE), shift.start.format(Fmt.TIME), endText,

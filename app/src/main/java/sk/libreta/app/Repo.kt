@@ -421,18 +421,46 @@ object Repo {
      * The server time in "enteredAt" shows the owner it was added afterwards.
      */
     fun addPastShift(shift: Shift, onResult: (String?) -> Unit) {
-        val end = shift.end ?: return onResult("Chýba koniec smeny")
-        val shifts = shiftsOf(shift.driverId)
+        if (shift.end == null) return onResult("Chýba koniec smeny")
+        checkOverlap(shift) { error ->
+            if (error == null) savePastShift(shiftsOf(shift.driverId).document(shift.start.format(TIME)), shift)
+            onResult(error)
+        }
+    }
+
+    /**
+     * The driver corrects the times of an own shift ([shift] = [original] with new times), e.g. one they forgot to end.
+     * The original times are kept next to the new ones, so the owner sees what was changed. [onResult] as in [addPastShift].
+     */
+    fun editShiftTimes(shift: Shift, original: Shift, onResult: (String?) -> Unit) = checkOverlap(shift) { error ->
+        if (error == null) {
+            val edited = original.editedAt != null
+            val data = hashMapOf<String, Any?>(
+                "start" to shift.start.format(TIME),
+                "end" to shift.end?.format(TIME),
+                "origStart" to (if (edited) original.origStart else original.start)?.format(TIME),
+                "origEnd" to (if (edited) original.origEnd else original.end)?.format(TIME),
+                "editedAt" to FieldValue.serverTimestamp(),
+            )
+            if (shift.kmEnd != original.kmEnd) data["kmEnd"] = shift.kmEnd
+            shiftsOf(shift.driverId).document(shift.id).update(data).addOnFailureListener {
+                report(Exception("Zmenu sa nepodarilo uložiť – mesiac je možno už uzavretý. Ozvi sa majiteľovi.", it))
+            }
+        }
+        onResult(error)
+    }
+
+    /** Does the driver's [shift] overlap another one? [onResult] gets an error text or null when it doesn't. */
+    private fun checkOverlap(shift: Shift, onResult: (String?) -> Unit) {
+        val end = shift.end ?: now()
         // A shift started up to a day earlier may still run into this one (e.g. a night shift).
-        shifts.whereGreaterThanOrEqualTo("start", shift.start.minusDays(1).format(TIME))
+        shiftsOf(shift.driverId).whereGreaterThanOrEqualTo("start", shift.start.minusDays(1).format(TIME))
             .whereLessThan("start", end.format(TIME))
             .get()
             .addOnSuccessListener { snap ->
                 val clash = snap.documents.map { toShift(shift.driverId, it) }
-                    .firstOrNull { it.start < end && (it.end ?: now()) > shift.start }
-                if (clash != null) return@addOnSuccessListener onResult("Prekrýva sa so smenou ${describe(clash)}. Opravu urobí majiteľ.")
-                savePastShift(shifts.document(shift.start.format(TIME)), shift)
-                onResult(null)
+                    .firstOrNull { it.id != shift.id && it.start < end && (it.end ?: now()) > shift.start }
+                onResult(clash?.let { "Prekrýva sa so smenou ${describe(it)}. Ak má zlý čas, oprav najprv tú." })
             }
             .addOnFailureListener { onResult("Nepodarilo sa overiť tvoje smeny. Si pripojený na internet?") }
     }
@@ -474,6 +502,9 @@ object Repo {
         } else {
             if (shift.start != original.start) data["startLoggedAt"] = FieldValue.delete()
             if (shift.end != original.end) data["endLoggedAt"] = FieldValue.delete()
+            if (shift.start != original.start || shift.end != original.end) {
+                for (key in listOf("editedAt", "origStart", "origEnd")) data[key] = FieldValue.delete()
+            }
             shiftsOf(shift.driverId).document(shift.id).update(data)
         }
         task.addOnFailureListener(::report)
@@ -855,6 +886,9 @@ object Repo {
         kmEnd = doc.getLong("kmEnd")?.toInt(),
         enteredAt = doc.getTimestamp("enteredAt")?.toLocal(),
         night = doc.getBoolean("night"),
+        editedAt = doc.getTimestamp("editedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.toLocal(),
+        origStart = doc.getString("origStart")?.let { LocalDateTime.parse(it, TIME) },
+        origEnd = doc.getString("origEnd")?.let { LocalDateTime.parse(it, TIME) },
     )
 
     private fun Timestamp.toLocal(): LocalDateTime = toDate().toInstant().atZone(ZoneId.systemDefault()).toLocalDateTime()

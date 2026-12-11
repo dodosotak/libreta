@@ -2,7 +2,7 @@ rules_version = '2';
 
 // Libreta: the owner sees and edits everything; the accountant sees everything read-only;
 // a driver's phone (anonymous sign-in, linked with a join code) reads its own record, starts/ends its own shifts
-// and can add a forgotten past shift (marked with enteredAt).
+// can add a forgotten past shift (marked with enteredAt) and correct the times of its own shifts (marked with editedAt).
 // A closed month (closures/{yyyy-MM}) can't be changed by anyone until the owner opens it again.
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -337,6 +337,30 @@ service cloud.firestore {
           && request.resource.data.breakMin is int
           && (request.resource.data.get('kmEnd', null) == null || request.resource.data.kmEnd is int)
           && request.resource.data.endLoggedAt == request.time;
+        // The driver corrects the times of an own shift (e.g. forgot to end it), also a running one. The times from before
+        // the first correction stay in origStart/origEnd and the phone stamps stay untouched, so the owner sees what changed.
+        // Not on a future day (+2 h: the app writes Slovak time, the server counts in UTC).
+        // Day/night, vehicle and note stay as they are; the end km only when the correction ends a running shift.
+        allow update: if isDriver() && driver().active == true
+          && isOpen(resource.data.start)
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['start', 'end', 'kmEnd', 'editedAt', 'origStart', 'origEnd'])
+          && request.resource.data.start is string
+          && request.resource.data.start.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}')
+          && isOpen(request.resource.data.start)
+          && timestamp.date(int(request.resource.data.start[0:4]), int(request.resource.data.start[5:7]),
+            int(request.resource.data.start[8:10])) <= request.time + duration.value(2, 'h')
+          && ((request.resource.data.end == null && resource.data.end == null)
+            || (request.resource.data.end is string
+              && request.resource.data.end.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}')
+              && request.resource.data.end > request.resource.data.start
+              && timestamp.date(int(request.resource.data.end[0:4]), int(request.resource.data.end[5:7]),
+                int(request.resource.data.end[8:10])) <= request.time + duration.value(2, 'h')))
+          && (request.resource.data.get('kmEnd', null) == resource.data.get('kmEnd', null)
+            || (resource.data.end == null && request.resource.data.end is string && request.resource.data.kmEnd is int))
+          && request.resource.data.origStart == resource.data.get('origStart', resource.data.start)
+          && request.resource.data.origEnd == resource.data.get('origEnd', resource.data.end)
+          && request.resource.data.editedAt == request.time;
       }
 
       match /absences/{absenceId} {

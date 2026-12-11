@@ -60,7 +60,10 @@ class DriverActivity : AppCompatActivity() {
 
     private val adapter = RowAdapter<Any> { row, entry ->
         when (entry) {
-            is Shift -> bindShiftRow(row, entry, office = false)
+            is Shift -> {
+                bindShiftRow(row, entry, office = false)
+                if (driver?.active == true) row.itemView.setOnClickListener { showEditTimesDialog(this, entry) }
+            }
             is Absence -> {
                 bindAbsenceRow(row, entry, month)
                 if (!entry.approved) row.itemView.setOnClickListener { showOwnRequestDialog(this, entry) }
@@ -128,7 +131,10 @@ class DriverActivity : AppCompatActivity() {
             if (shift == null) {
                 showStartShiftDialog(this, vehicles) { vehicle, km, night -> Repo.startShift(driverId, byDriver = true, vehicle, km, night) }
             }
-            else showEndShiftDialog(this, "Ukončiť smenu", shift, byDriver = true)
+            else showEndShiftDialog(
+                this, "Ukončiť smenu", shift, byDriver = true,
+                onEndedEarlier = if (driver?.active == true) ({ showEditTimesDialog(this, shift) }) else null,
+            )
         }
     }
 

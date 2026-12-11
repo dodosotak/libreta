@@ -149,6 +149,8 @@ object PdfReport {
                 ?.let { "Neukončené smeny ($it) nie sú započítané." },
             shifts.count { it.addedLater && it.end != null && it.driverId in names }.takeIf { it > 0 }
                 ?.let { "Smeny doplnené vodičom dodatočne: $it – skontrolujte ich v aplikácii." },
+            shifts.count { it.editedAt != null && it.end != null && it.driverId in names }.takeIf { it > 0 }
+                ?.let { "Smeny, ktorým vodič opravil čas: $it – skontrolujte ich v aplikácii." },
         )
         if (warnings.isNotEmpty()) {
             w.gap(12f)
@@ -215,6 +217,7 @@ object PdfReport {
                     shift.km?.toString().orEmpty(),
                     listOfNotNull(
                         shift.note.ifBlank { null }, if (shift.addedLater) "doplnená" else null,
+                        if (shift.editedAt != null) "opravený čas" else null,
                     ).joinToString(", "),
                 )
             )

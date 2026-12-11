@@ -204,6 +204,9 @@ def build():
     s += [note("Ak smena beží dlhšie ako 12 hodín, telefón pripomenie, že ju treba ukončiť. Zabudnutú smenu "
                "doplníte tlačidlom <b>Doplniť zabudnutú smenu</b> (deň, čas od–do, denná/nočná). Takto doplnená smena "
                "je v prehľade označená, aby ju majiteľ videl.")]
+    s += [note("Ak ste smenu zabudli ukončiť, ťuknite <b>Ukončiť</b> a potom <b>Skončil som skôr</b> a zadajte skutočný "
+               "čas. Čas už zapísanej smeny opravíte ťuknutím na ňu v zozname (kým majiteľ mesiac neuzavrie). "
+               "Majiteľ vidí pôvodný aj nový čas.")]
     s += [p("Voľno", h2)]
     s += [p("Tlačidlo <b>Požiadať o dovolenku / lekára</b>: dovolenka (dni od–do), lekár alebo sprevádzanie k lekárovi "
             "(aj na hodiny). Žiadosť čaká, kým ju majiteľ schváli alebo zamietne; čakajúcu žiadosť môžete sami "

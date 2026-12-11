@@ -230,7 +230,19 @@ data class Shift(
     val enteredAt: LocalDateTime? = null,
     /** Day (false) or night (true) shift as the driver chose it at the start; null for older shifts ([Payroll.isNightShift]). */
     val night: Boolean? = null,
+    /** Server time when the driver last corrected the times of this shift; null if never (or the owner has fixed them since). */
+    val editedAt: LocalDateTime? = null,
+    /** The times before the driver's first correction; [origEnd] is null if the shift was still running. */
+    val origStart: LocalDateTime? = null,
+    val origEnd: LocalDateTime? = null,
 ) {
+    /** "upravil vodič 11.12.2026, pôvodne 8.12. 06:00 – 11.12. 00:10" for the office; null if the driver changed nothing. */
+    val editedText: String?
+        get() = editedAt?.let { at ->
+            fun text(t: LocalDateTime) = "${t.dayOfMonth}.${t.monthValue}. ${t.format(Fmt.TIME)}"
+            "upravil vodič ${at.format(Fmt.DATE)}, pôvodne ${text(origStart ?: start)} – ${origEnd?.let(::text) ?: "neukončená"}"
+        }
+
     /** The driver entered the whole shift afterwards (forgot to start it) – worth a look by the owner. */
     val addedLater: Boolean get() = enteredAt != null
 

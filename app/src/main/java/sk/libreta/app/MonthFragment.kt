@@ -155,6 +155,7 @@ class MonthFragment : Fragment(R.layout.fragment_month) {
                 ?.let { "⚠ Žiadosti o dovolenku čakajú na schválenie ($it) – záložka Dovolenky" },
             shifts.count { it.end == null }.takeIf { it > 0 }?.let { "⚠ Neukončené smeny ($it) sa nezapočítavajú" },
             shifts.count { it.loggedLate }.takeIf { it > 0 }?.let { "⚠ Smeny zapísané s iným časom ako na serveri: $it" },
+            shifts.count { it.editedAt != null }.takeIf { it > 0 }?.let { "✎ Smeny, ktorým vodič opravil čas: $it" },
         )
         view.findViewById<TextView>(R.id.warnings).apply {
             text = warnings.joinToString("\n")

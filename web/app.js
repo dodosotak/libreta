@@ -177,6 +177,7 @@ const shiftOf = (snap) => {
   return {
     id: snap.id, start, end, note: s.note || "", vehicle: s.vehicle || "",
     kmStart: s.kmStart ?? null, kmEnd: s.kmEnd ?? null, addedLater: !!s.enteredAt,
+    edited: s.origStart != null, raw: s,
     worked: end ? Math.max(0, total) : 0, night: typeof s.night === "boolean" ? s.night : null,
   };
 };
@@ -428,10 +429,13 @@ async function startShift() {
 async function endShift() {
   const shift = open;
   const now = new Date();
+  const overdue = minutesBetween(shift.start, now) >= OVERDUE_MINUTES;
+  const canEdit = driver.active !== false;
   const result = await dialog({
     title: "Ukončiť smenu",
     message: `${hhmm(shift.start)} – ${hhmm(now)} · ${hm(minutesBetween(shift.start, now))} h`,
-    body: (shift.vehicle ? `<label class="field"><span>Km na konci${shift.kmStart != null ? ` (začiatok ${shift.kmStart})` : ""}</span><input name="km" inputmode="numeric" pattern="[0-9]*"></label>` : ""),
+    body: (canEdit ? `<label class="check"><input type="checkbox" name="earlier" ${overdue ? "checked" : ""}>Skončil som skôr – zadám skutočný čas</label>` : "")
+      + (shift.vehicle ? `<label class="field"><span>Km na konci${shift.kmStart != null ? ` (začiatok ${shift.kmStart})` : ""}</span><input name="km" inputmode="numeric" pattern="[0-9]*"></label>` : ""),
     ok: "Ukončiť",
     validate: (data) => {
       const km = toInt(data.get("km"));
@@ -440,10 +444,87 @@ async function endShift() {
     },
   });
   if (!result) return;
-  const update = { end: timeKey(new Date()), endLoggedAt: serverTimestamp() };
   const km = toInt(result.get("km"));
+  if (result.get("earlier")) return editTimes(shift, km);
+  const update = { end: timeKey(new Date()), endLoggedAt: serverTimestamp() };
   if (km != null) update.kmEnd = km;
   updateDoc(doc(shiftsRef(), shift.id), update).catch(showError);
+}
+
+// ---------- correcting the times ----------
+
+/**
+ * The driver corrects the times of an own shift, typically one they forgot to end – like showEditTimesDialog and
+ * Repo.editShiftTimes in the Android app: the original times stay in origStart/origEnd for the owner.
+ * End before start = next day. [kmEnd]: already entered when ending a running shift.
+ */
+async function editTimes(shift, kmEnd = null) {
+  const build = (data) => {
+    const date = String(data.get("date") || "");
+    const start = parseTime(`${date}T${data.get("start")}`);
+    if (!date || !start || isNaN(start)) return null;
+    if (!data.get("end")) return { start, end: null };
+    const end = parseTime(`${date}T${data.get("end")}`);
+    if (isNaN(end)) return null;
+    if (end < start) end.setDate(end.getDate() + 1);
+    return { start, end };
+  };
+  const asksKm = !shift.end && !!shift.vehicle;
+  const result = await dialog({
+    title: "Opraviť čas smeny",
+    message: "Majiteľ uvidí, že si čas zmenil, aj pôvodný čas. Koniec skôr ako začiatok znamená nasledujúci deň."
+      + (shift.end ? "" : " Ak smena ešte prebieha, nechaj „Do“ prázdne."),
+    body: `<label class="field"><span>Deň začiatku</span><input name="date" type="date" required max="${dateKey(new Date())}" value="${dateKey(shift.start)}"></label>
+      <div class="field-row">
+        <label class="field"><span>Od</span><input name="start" type="time" required value="${hhmm(shift.start)}"></label>
+        <label class="field"><span>Do</span><input name="end" type="time" ${shift.end ? "required" : ""} value="${shift.end ? hhmm(shift.end) : ""}"></label>
+      </div>`
+      + (asksKm ? `<label class="field"><span>Km na konci${shift.kmStart != null ? ` (začiatok ${shift.kmStart})` : ""}</span><input name="km" inputmode="numeric" pattern="[0-9]*" value="${kmEnd ?? ""}"></label>` : ""),
+    ok: "Uložiť",
+    validate: (data) => {
+      const s = build(data);
+      if (!s || (shift.end && !s.end)) return "Vyplň deň a časy.";
+      if (s.start > new Date() || (s.end && s.end > new Date())) return "Čas smeny nemôže byť v budúcnosti.";
+      if (s.end && minutesBetween(s.start, s.end) <= 0) return "Skontroluj časy – odpracovaný čas musí byť väčší ako 0.";
+      const km = toInt(data.get("km"));
+      if (s.end && km != null && shift.kmStart != null && km < shift.kmStart) return `Km na konci sú menej ako na začiatku (${shift.kmStart}).`;
+      return null;
+    },
+  });
+  if (!result) return;
+  const s = build(result);
+  if (timeKey(s.start) === shift.raw.start && (s.end ? timeKey(s.end) : null) === (shift.raw.end ?? null)) return;
+  if (!(await noOverlap(s, shift.id))) return;
+  const update = {
+    start: timeKey(s.start), end: s.end ? timeKey(s.end) : null,
+    origStart: shift.edited ? shift.raw.origStart : shift.raw.start,
+    origEnd: (shift.edited ? shift.raw.origEnd : shift.raw.end) ?? null,
+    editedAt: serverTimestamp(),
+  };
+  const km = toInt(result.get("km"));
+  if (asksKm && s.end && km != null) update.kmEnd = km;
+  updateDoc(doc(shiftsRef(), shift.id), update)
+    .catch(() => showError(new Error("Zmenu sa nepodarilo uložiť – mesiac je možno už uzavretý. Ozvi sa majiteľovi.")));
+}
+
+/** False (and says why) when the times overlap another shift than [exceptId] or it can't be checked. */
+async function noOverlap(s, exceptId = null) {
+  const end = s.end || new Date();
+  try {
+    // A shift started up to a day earlier may still run into this one (e.g. a night shift).
+    const from = new Date(s.start);
+    from.setDate(from.getDate() - 1);
+    const snap = await getDocs(query(shiftsRef(), where("start", ">=", timeKey(from)), where("start", "<", timeKey(end))));
+    const clash = snap.docs.map(shiftOf).find((o) => o.id !== exceptId && o.start < end && (o.end || new Date()) > s.start);
+    if (!clash) return true;
+    dialog({
+      title: "Smena sa prekrýva",
+      message: `Prekrýva sa so smenou ${day(clash.start)} ${hhmm(clash.start)} – ${clash.end ? hhmm(clash.end) : "…"}. Ak má zlý čas, oprav najprv tú.`,
+    });
+  } catch {
+    showError(new Error("Nepodarilo sa overiť tvoje smeny. Si pripojený na internet?"));
+  }
+  return false;
 }
 
 // ---------- forgotten past shift ----------
@@ -496,21 +577,7 @@ async function addPastShift() {
   });
   if (!result) return;
   const s = build(result);
-  try {
-    // A shift started up to a day earlier may still run into this one (e.g. a night shift).
-    const from = new Date(s.start);
-    from.setDate(from.getDate() - 1);
-    const snap = await getDocs(query(shiftsRef(), where("start", ">=", timeKey(from)), where("start", "<", timeKey(s.end))));
-    const clash = snap.docs.map(shiftOf).find((o) => o.start < s.end && (o.end || new Date()) > s.start);
-    if (clash) {
-      return dialog({
-        title: "Smena sa prekrýva",
-        message: `Prekrýva sa so smenou ${day(clash.start)} ${hhmm(clash.start)} – ${clash.end ? hhmm(clash.end) : "…"}. Opravu urobí majiteľ.`,
-      });
-    }
-  } catch {
-    return showError(new Error("Nepodarilo sa overiť tvoje smeny. Si pripojený na internet?"));
-  }
+  if (!(await noOverlap(s))) return;
   setDoc(doc(shiftsRef(), timeKey(s.start)), {
     start: timeKey(s.start), end: timeKey(s.end), breakMin: 0, note: String(result.get("note") || "").trim().slice(0, 200),
     vehicle: String(result.get("vehicle") || ""), kmStart: toInt(result.get("kmStart")), kmEnd: toInt(result.get("kmEnd")),
@@ -907,6 +974,9 @@ function renderMonth() {
   $("entries").querySelectorAll("[data-request]").forEach((li) => {
     li.addEventListener("click", () => ownRequest(monthAbsences.find((a) => a.id === li.dataset.request)));
   });
+  $("entries").querySelectorAll("[data-shift]").forEach((li) => {
+    li.addEventListener("click", () => editTimes(monthShifts.find((s) => s.id === li.dataset.shift)));
+  });
   $("entries").hidden = !entries.length;
   $("empty").hidden = entries.length > 0;
 }
@@ -918,8 +988,9 @@ function shiftRow(s) {
     s.vehicle ? s.vehicle + (s.kmStart != null && s.kmEnd != null ? ` · ${s.kmEnd - s.kmStart} km` : "") : null,
     s.note || null,
     s.addedLater ? "✎ doplnená dodatočne" : null,
+    s.edited ? "✎ čas opravený" : null,
   ].filter(Boolean).join(" · ");
-  return `<li><div class="text-col"><div class="title">${day(s.start)}  ${hhmm(s.start)} – ${s.end ? hhmm(s.end) : "…"}</div>`
+  return `<li${driver?.active === false ? "" : ` data-shift="${escape(s.id)}"`}><div class="text-col"><div class="title">${day(s.start)}  ${hhmm(s.start)} – ${s.end ? hhmm(s.end) : "…"}</div>`
     + `${sub ? `<div class="sub">${escape(sub)}</div>` : ""}</div><div class="value">${s.end ? `${hm(s.worked)} h` : ""}</div></li>`;
 }
 
@@ -1096,18 +1167,19 @@ function dialog({ title, message = "", body = "", ok = "OK", validate }) {
   let warned = false;
   return new Promise((resolve) => {
     const onOk = (e) => {
+      // Closed by hand below – the form's own submit would come later and close a dialog that follows this one.
+      e.preventDefault();
       const data = new FormData($("dialog-form"));
       const error = validate?.(data, warned);
       if (error) {
-        e.preventDefault();
         warned = true;
         $("dialog-error").textContent = error;
         $("dialog-error").hidden = false;
         return;
       }
       cleanup();
+      d.addEventListener("close", () => resolve(data), { once: true });
       d.close();
-      resolve(data);
     };
     const onClose = () => { cleanup(); resolve(null); };
     const cleanup = () => {
@@ -1290,6 +1362,13 @@ const wallMinutes = (a, b) => Math.round(
 const tsDate = (ts) => (ts?.toDate ? ts.toDate() : null);
 const differs = (time, logged) => time != null && logged != null && Math.abs(logged - time) > 15 * 60000;
 
+/** "upravil vodič 11.12.2026, pôvodne …" for a shift whose times the driver corrected (Shift.editedText), else null. */
+function editedText(s) {
+  if (!s.editedAt) return null;
+  const text = (key) => { const t = parseTime(key); return `${t.getDate()}.${t.getMonth() + 1}. ${hhmm(t)}`; };
+  return `upravil vodič ${dmy(tsDate(s.editedAt))}, pôvodne ${text(s.origStart || s.start)} – ${s.origEnd ? text(s.origEnd) : "neukončená"}`;
+}
+
 function officeShiftOf(snap, driverId) {
   const s = snap.data();
   const start = parseTime(s.start);
@@ -1299,6 +1378,7 @@ function officeShiftOf(snap, driverId) {
     kmStart: s.kmStart ?? null, kmEnd: s.kmEnd ?? null, night: typeof s.night === "boolean" ? s.night : null,
     worked: end ? Math.max(0, wallMinutes(start, end)) : 0,
     enteredAt: tsDate(s.enteredAt),
+    editedText: editedText(s),
     loggedLate: differs(start, tsDate(s.startLoggedAt)) || differs(end, tsDate(s.endLoggedAt)),
   };
 }
@@ -1472,10 +1552,12 @@ function renderOffice() {
   const pending = absences.filter((a) => a.status === "PENDING").length;
   const running = shifts.filter((s) => !s.end).length;
   const late = shifts.filter((s) => s.loggedLate).length;
+  const edited = shifts.filter((s) => s.editedText).length;
   const warnings = [
     pending ? `⚠ Žiadosti o dovolenku čakajú na schválenie majiteľom (${pending})` : "",
     running ? `⚠ Neukončené smeny (${running}) sa nezapočítavajú` : "",
     late ? `⚠ Smeny zapísané s iným časom ako na serveri: ${late}` : "",
+    edited ? `✎ Smeny, ktorým vodič opravil čas: ${edited}` : "",
   ].filter(Boolean);
   $("office-warnings").textContent = warnings.join("\n");
   $("office-warnings").hidden = !warnings.length;
@@ -1529,7 +1611,8 @@ function renderOfficeDetail() {
         shiftKm(x) != null ? `${shiftKm(x)} km` : null, x.note || null,
       ].filter(Boolean).join(" · ");
       const flags = [x.loggedLate ? "⚠ čas v telefóne nesedí so serverom" : null,
-        x.enteredAt ? `doplnil vodič dodatočne ${dmy(x.enteredAt)}` : null].filter(Boolean).join("\n");
+        x.enteredAt ? `doplnil vodič dodatočne ${dmy(x.enteredAt)}` : null,
+        x.editedText].filter(Boolean).join("\n");
       return { date: x.start, html: `<li><div class="text-col"><div class="title">${day(x.start)}   ${hhmm(x.start)} – ${endText}</div>`
         + `<div class="sub">${escape(sub)}</div>${flags ? `<div class="sub flag">${escape(flags)}</div>` : ""}</div>`
         + `<div class="value">${x.end ? `${hm(x.worked)} h` : ""}</div></li>` };
@@ -1879,7 +1962,7 @@ function officeCsv() {
     const d = byId.get(x.driverId);
     const endText = !x.end ? "neukončená" : dateKey(x.end) !== dateKey(x.start) ? `${dmy(x.end)} ${hhmm(x.end)}` : hhmm(x.end);
     const c = clockSurcharges(x);
-    const warnings = [x.loggedLate ? "čas v telefóne nesedí so serverom" : null, x.enteredAt ? `doplnil vodič dodatočne ${dmy(x.enteredAt)}` : null]
+    const warnings = [x.loggedLate ? "čas v telefóne nesedí so serverom" : null, x.enteredAt ? `doplnil vodič dodatočne ${dmy(x.enteredAt)}` : null, x.editedText]
       .filter(Boolean).join(", ");
     row(d.name, WORKER_TYPES[d.type][0], dmy(x.start), hhmm(x.start), endText, hm(x.worked), hours2(x.worked),
       hours2(c.night), hours2(c.saturday), hours2(c.sunday), hours2(c.holiday), hours2(isNightShift(x) ? x.worked : 0),
@@ -1980,7 +2063,7 @@ function officeSheetsPdf() {
         [c.saturday ? "So" : "", c.sunday ? "Ne" : "", c.holiday ? "Sv" : ""].filter(Boolean).join(" "),
         x.vehicle,
         shiftKm(x) ?? "",
-        [x.note, x.enteredAt ? "doplnená" : ""].filter(Boolean).join(", "),
+        [x.note, x.enteredAt ? "doplnená" : "", x.editedText ? "opravený čas" : ""].filter(Boolean).join(", "),
       ]);
     }
     w.endTable();
@@ -2095,10 +2178,12 @@ function officeBasisPdf() {
   const pending = absences.filter((a) => a.status === "PENDING").length;
   const running = shifts.filter((s) => !s.end).length;
   const later = shifts.filter((s) => s.enteredAt && s.end).length;
+  const edited = shifts.filter((s) => s.editedText && s.end).length;
   const warnings = [
     pending ? `Žiadosti o voľno čakajú na schválenie (${pending}) – nie sú započítané.` : "",
     running ? `Neukončené smeny (${running}) nie sú započítané.` : "",
     later ? `Smeny doplnené vodičom dodatočne: ${later} – skontrolujte ich v aplikácii.` : "",
+    edited ? `Smeny, ktorým vodič opravil čas: ${edited} – skontrolujte ich v aplikácii.` : "",
   ].filter(Boolean);
   if (warnings.length) {
     w.gap(12);

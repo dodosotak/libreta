@@ -270,8 +270,11 @@ fun showStartShiftDialog(context: Context, vehicles: List<Vehicle>, onStart: (ve
     }
 }
 
-/** Ends a running shift; with a vehicle the driver also enters the km at the end. */
-fun showEndShiftDialog(context: Context, title: String, shift: Shift, byDriver: Boolean) {
+/**
+ * Ends a running shift; with a vehicle the driver also enters the km at the end.
+ * [onEndedEarlier]: offers entering the real end instead of now (the driver forgot to end the shift).
+ */
+fun showEndShiftDialog(context: Context, title: String, shift: Shift, byDriver: Boolean, onEndedEarlier: (() -> Unit)? = null) {
     val now = LocalDateTime.now()
     val kmField = textField(context, "Km na konci", InputType.TYPE_CLASS_NUMBER).apply {
         suffixText = "km"
@@ -280,9 +283,11 @@ fun showEndShiftDialog(context: Context, title: String, shift: Shift, byDriver: 
     val builder = MaterialAlertDialogBuilder(context)
         .setTitle(title)
         .setIcon(R.drawable.ic_stop)
-        .setMessage("${shift.start.format(Fmt.TIME)} – ${now.format(Fmt.TIME)} · ${Fmt.hm(shift.minutesSoFar(now))} h")
+        .setMessage("${shift.start.format(Fmt.TIME)} – ${now.format(Fmt.TIME)} · ${Fmt.hm(shift.minutesSoFar(now))} h" +
+            if (onEndedEarlier != null && shift.isOverdue(now)) "\n\n⚠ Smena beží nezvyčajne dlho. Ak si skončil skôr, zadaj skutočný čas." else "")
         .setPositiveButton("Ukončiť", null)
         .setNegativeButton("Zrušiť", null)
+    if (onEndedEarlier != null) builder.setNeutralButton("Skončil som skôr") { _, _ -> onEndedEarlier() }
     if (shift.vehicle.isNotEmpty()) builder.setView(dialogForm(context, kmField))
     val dialog = builder.show()
     dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
@@ -512,6 +517,92 @@ fun showAbsenceDialog(context: Context, driverId: String, driver: Driver?, exist
         val status = existing?.status ?: AbsenceStatus.APPROVED
         Repo.saveAbsence(Absence(existing?.id.orEmpty(), driverId, type, from, if (h != null) from else to, note.value.trim(), status, h))
         dialog.dismiss()
+    }
+}
+
+/**
+ * The driver corrects the times of an own shift – typically one they forgot to end. An end time earlier than the start
+ * means the next day, so a shift left running for days gets back under 24 hours. A running shift may stay running.
+ */
+fun showEditTimesDialog(context: Context, shift: Shift) {
+    val view = LayoutInflater.from(context).inflate(R.layout.dialog_shift, null)
+    val dateButton = view.findViewById<Button>(R.id.date)
+    val startButton = view.findViewById<Button>(R.id.start)
+    val endButton = view.findViewById<Button>(R.id.end)
+    val info = view.findViewById<TextView>(R.id.info)
+    val kmEndInput = view.findViewById<EditText>(R.id.km_end)
+    val asksKm = shift.end == null && shift.vehicle.isNotEmpty()
+    for (id in listOf(R.id.shift_type, R.id.vehicle, R.id.km_start_box, R.id.note_box)) view.findViewById<View>(id).visibility = View.GONE
+    if (!asksKm) view.findViewById<View>(R.id.km_row).visibility = View.GONE
+
+    var date = shift.start.toLocalDate()
+    var start = shift.start.toLocalTime()
+    var end = shift.end?.toLocalTime()
+
+    fun build(): Shift {
+        val startAt = date.atTime(start)
+        return shift.copy(
+            start = startAt,
+            end = end?.let { e -> date.atTime(e).let { if (it.isBefore(startAt)) it.plusDays(1) else it } },
+            kmEnd = if (asksKm && end != null) kmEndInput.text.toString().toIntOrNull() else shift.kmEnd,
+        )
+    }
+
+    fun refresh() {
+        dateButton.text = "${date.format(Fmt.DAY)} ${date.year}"
+        startButton.text = "Od ${start.format(Fmt.TIME)}"
+        endButton.text = "Do ${end?.format(Fmt.TIME) ?: "–"}"
+        val edited = build()
+        info.text = when (val e = edited.end) {
+            null -> "Smena ešte prebieha. Ak už skončila, ťukni na „Do“ a zadaj čas."
+            else -> "Odpracované: ${Fmt.hm(edited.workedMinutes)} h" + if (e.toLocalDate() != date) " (koniec nasledujúci deň)" else ""
+        }
+    }
+
+    dateButton.setOnClickListener {
+        DatePickerDialog(context, { _, y, m, d -> date = LocalDate.of(y, m + 1, d); refresh() }, date.year, date.monthValue - 1, date.dayOfMonth)
+            .apply { datePicker.maxDate = System.currentTimeMillis() }
+            .show()
+    }
+    startButton.setOnClickListener {
+        TimePickerDialog(context, { _, h, min -> start = LocalTime.of(h, min); refresh() }, start.hour, start.minute, true).show()
+    }
+    endButton.setOnClickListener {
+        val initial = end ?: LocalTime.now()
+        TimePickerDialog(context, { _, h, min -> end = LocalTime.of(h, min); refresh() }, initial.hour, initial.minute, true).show()
+    }
+    refresh()
+
+    val dialog = MaterialAlertDialogBuilder(context)
+        .setTitle("Opraviť čas smeny")
+        .setIcon(R.drawable.ic_today)
+        .setMessage("Majiteľ uvidí, že si čas zmenil, aj pôvodný čas.")
+        .setView(view)
+        .setPositiveButton("Uložiť", null)
+        .setNegativeButton("Zrušiť", null)
+        .show()
+    val save = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
+    save.setOnClickListener {
+        val edited = build()
+        val now = LocalDateTime.now()
+        if (edited.start == shift.start && edited.end == shift.end) return@setOnClickListener dialog.dismiss()
+        if (edited.start.isAfter(now) || edited.end?.isAfter(now) == true) {
+            info.text = "Čas smeny nemôže byť v budúcnosti."
+            return@setOnClickListener
+        }
+        if (edited.end != null && edited.workedMinutes <= 0) {
+            info.text = "Skontroluj časy – odpracovaný čas musí byť väčší ako 0."
+            return@setOnClickListener
+        }
+        if (asksKm && edited.kmEnd != null && shift.kmStart != null && edited.kmEnd < shift.kmStart) {
+            kmEndInput.error = "Menej ako na začiatku (${shift.kmStart})"
+            return@setOnClickListener
+        }
+        save.isEnabled = false
+        Repo.editShiftTimes(edited, shift) { error ->
+            save.isEnabled = true
+            if (error != null) info.text = error else dialog.dismiss()
+        }
     }
 }
 
