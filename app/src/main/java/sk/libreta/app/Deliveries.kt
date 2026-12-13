@@ -21,6 +21,7 @@ import com.google.android.material.chip.ChipDrawable
 import com.google.android.material.chip.ChipGroup
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.floatingactionbutton.FloatingActionButton
+import com.google.android.material.snackbar.Snackbar
 import java.time.LocalDate
 
 /** Colours the status: free = default, on the way = blue, delivered = green and greyed out. */
@@ -54,6 +55,26 @@ fun navigateTo(context: Context, place: String) {
     if (MapUi.open(context, Uri.parse("geo:0,0?q=" + Uri.encode(place)))) return
     if (MapUi.open(context, Uri.parse("https://www.google.com/maps/search/?api=1&query=" + Uri.encode(place)))) return
     Toast.makeText(context, "V telefóne nie je aplikácia na navigáciu.", Toast.LENGTH_LONG).show()
+}
+
+/**
+ * Asks before marking [delivery] delivered, then offers "Vrátiť" for a while in case it was the wrong one.
+ * [view]: any view of the screen; [anchor]: what the message is shown above.
+ */
+fun confirmDelivered(view: View, delivery: Delivery, anchor: View? = null) {
+    MaterialAlertDialogBuilder(view.context)
+        .setTitle("Doručené?")
+        .setMessage(listOf(delivery.title, delivery.place).filter { it.isNotBlank() }.joinToString("\n"))
+        .setPositiveButton("Áno, doručené") { _, _ ->
+            Repo.finishDelivery(delivery)
+            if (!view.isAttachedToWindow) return@setPositiveButton
+            Snackbar.make(view, "Doručené: ${delivery.title}", 10_000)
+                .setAction("Vrátiť") { Repo.undoDelivered(delivery) }
+                .apply { if (anchor?.visibility == View.VISIBLE) anchorView = anchor }
+                .show()
+        }
+        .setNegativeButton("Zrušiť", null)
+        .show()
 }
 
 /** Who has a delivery, as the owner sets it: free, someone on the way ([driverId]), or delivered. */
@@ -228,12 +249,7 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
             row.action.visibility = View.VISIBLE
             row.action.text = "Doručené"
             row.action.setOnClickListener {
-                MaterialAlertDialogBuilder(requireContext())
-                    .setTitle("Doručené?")
-                    .setMessage(listOf(delivery.title, delivery.place).filter { it.isNotBlank() }.joinToString("\n"))
-                    .setPositiveButton("Áno, doručené") { _, _ -> Repo.finishDelivery(delivery) }
-                    .setNegativeButton("Zrušiť", null)
-                    .show()
+                confirmDelivered(requireView(), delivery, anchor = requireView().findViewById(R.id.fab))
             }
             if (delivery.phone.isNotBlank()) {
                 row.action2.visibility = View.VISIBLE
@@ -515,7 +531,7 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
  * The driver's deliveries: the work day's list shared by all drivers plus deliveries left over from earlier days, and
  * at the end the driver's own ones planned for the coming days.
  * Take a free one ("Beriem"), mark it delivered ("Doručené" – it then leaves the driver's list,
- * the owner still sees it), or give it back.
+ * the owner still sees it; a wrong tap is taken back from the menu), or give it back.
  */
 class DeliveriesActivity : androidx.appcompat.app.AppCompatActivity() {
 
@@ -524,6 +540,8 @@ class DeliveriesActivity : androidx.appcompat.app.AppCompatActivity() {
     private var driver: Driver? = null
     private var dayList = emptyList<Delivery>()
     private var unfinished = emptyList<Delivery>()
+    /** Own ones delivered in the last [Repo.UNDO_HOURS] – can be taken back. */
+    private var delivered = emptyList<Delivery>()
     private val listeners = Listeners()
     private lateinit var empty: TextView
     private lateinit var fab: FloatingActionButton
@@ -584,6 +602,7 @@ class DeliveriesActivity : androidx.appcompat.app.AppCompatActivity() {
         }
         listeners += Repo.listenDeliveries(workDay) { dayList = it; render() }
         listeners += Repo.listenUnfinishedDeliveries { unfinished = it; render() }
+        listeners += Repo.listenDelivered(driverId) { delivered = it; invalidateOptionsMenu() }
     }
 
     override fun onStop() {
@@ -639,10 +658,17 @@ class DeliveriesActivity : androidx.appcompat.app.AppCompatActivity() {
             menu.add(Menu.NONE, MENU_ROUTE, Menu.NONE, "Trasa na mape").setIcon(R.drawable.ic_map)
                 .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
         }
+        if (delivered.isNotEmpty() && driver?.active == true) {
+            menu.add(Menu.NONE, MENU_DELIVERED, Menu.NONE, "Vrátiť doručenú (${delivered.size})")
+        }
         return true
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        if (item.itemId == MENU_DELIVERED) {
+            showDelivered()
+            return true
+        }
         if (item.itemId == MENU_ROUTE) {
             val days = routeDays()
             if (days.size == 1) RouteMapActivity.open(this, driverId, days[0])
@@ -672,12 +698,24 @@ class DeliveriesActivity : androidx.appcompat.app.AppCompatActivity() {
         }
     }
 
-    private fun markDone(delivery: Delivery) {
+    private fun markDone(delivery: Delivery) = confirmDelivered(findViewById(R.id.list), delivery, anchor = fab)
+
+    /** The driver's deliveries delivered lately; a tap takes one back among those on the way. */
+    private fun showDelivered() {
+        val list = delivered
+        val labels = list.map { listOf(it.title, it.place, it.statusText).filter(String::isNotBlank).joinToString("\n") }
         MaterialAlertDialogBuilder(this)
-            .setTitle("Doručené?")
-            .setMessage(listOf(delivery.title, delivery.place).filter { it.isNotBlank() }.joinToString("\n"))
-            .setPositiveButton("Áno, doručené") { _, _ -> Repo.finishDelivery(delivery) }
-            .setNegativeButton("Zrušiť", null)
+            .setTitle("Doručené – ťuknutím vrátite")
+            .setItems(labels.toTypedArray()) { _, which ->
+                val d = list[which]
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("Vrátiť medzi nedoručené?")
+                    .setMessage(listOf(d.title, d.place).filter { it.isNotBlank() }.joinToString("\n"))
+                    .setPositiveButton("Vrátiť") { _, _ -> Repo.undoDelivered(d) }
+                    .setNegativeButton("Zrušiť", null)
+                    .show()
+            }
+            .setNegativeButton("Zavrieť", null)
             .show()
     }
 
@@ -714,6 +752,7 @@ class DeliveriesActivity : androidx.appcompat.app.AppCompatActivity() {
     companion object {
         private const val EXTRA_DAY = "day"
         private const val MENU_ROUTE = 1
+        private const val MENU_DELIVERED = 2
 
         /** [workDay]: the day of the running shift (a night shift goes past midnight), otherwise today. */
         fun open(context: Context, workDay: LocalDate) {

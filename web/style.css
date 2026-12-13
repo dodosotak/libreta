@@ -181,6 +181,8 @@ button {
   font-weight: 600;
   white-space: nowrap;
 }
+.link-button { display: block; margin: 6px auto 0; padding: 10px; background: none; border: 0; color: var(--blue); font-size: 15px; text-decoration: underline; }
+.link-button[hidden] { display: none; }
 .small-button.done-button { background: var(--green); }
 @media (prefers-color-scheme: dark) {
   .small-button { color: #0b1a2e; }

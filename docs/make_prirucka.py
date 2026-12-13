@@ -17,7 +17,7 @@ from reportlab.platypus import (
 )
 from reportlab.platypus.tableofcontents import TableOfContents
 
-VERSION = "1.28"
+VERSION = "1.29"
 DATE = "december 2026"
 OUT = Path(__file__).with_name("Libreta-prirucka.pdf")
 
@@ -218,7 +218,8 @@ def build():
             "<b>naplánoval na ďalšie dni</b>.")]
     s += [bullets(
         "<b>Beriem</b> – voľná zásielka je odteraz vaša. Keby ju v tej istej chvíli vzal iný vodič, aplikácia povie kto.",
-        "<b>Doručené</b> – zásielka zmizne z vášho zoznamu (u majiteľa ostáva).",
+        "<b>Doručené</b> – zásielka zmizne z vášho zoznamu (u majiteľa ostáva). Ťukli ste omylom? Hneď dole je "
+        "<b>Vrátiť</b>, neskôr (do 24 hodín) v menu ⋮ <b>Vrátiť doručenú</b>, na webe pod zoznamom zásielok.",
         "<b>Zavolať</b> príjemcovi, <b>Navigovať</b> na adresu v Google Mapách.",
     )]
     s += [p("Odfotenie nákladného listu (Android)", h2)]

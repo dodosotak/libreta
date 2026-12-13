@@ -227,14 +227,7 @@ class RouteMapActivity : AppCompatActivity() {
         if (!MapUi.open(this, Uri.parse(url))) Toast.makeText(this, "V telefóne nie je aplikácia na navigáciu.", Toast.LENGTH_LONG).show()
     }
 
-    private fun markDone(d: Delivery) {
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Doručené?")
-            .setMessage(listOf(d.title, d.place).filter { it.isNotBlank() }.joinToString("\n"))
-            .setPositiveButton("Áno, doručené") { _, _ -> Repo.finishDelivery(d) }
-            .setNegativeButton("Zrušiť", null)
-            .show()
-    }
+    private fun markDone(d: Delivery) = confirmDelivered(root, d, anchor = bar)
 
     /** Plans the remaining stops again from the current position (e.g. after a detour or new deliveries). */
     private fun replan() {

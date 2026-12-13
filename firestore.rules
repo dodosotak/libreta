@@ -72,7 +72,7 @@ service cloud.firestore {
     }
 
     // Deliveries of a day (date "yyyy-MM-dd"), entered by the owner before the shift. All drivers see them:
-    // a driver takes a free one (OPEN -> IN_PROGRESS, own driverId and name), marks it delivered (-> DONE)
+    // a driver takes a free one (OPEN -> IN_PROGRESS, own driverId and name), marks it delivered (-> DONE, within a day back)
     // or gives it back (-> OPEN). Only the owner edits them; drivers add (and may delete) their own scanned ones.
     match /deliveries/{deliveryId} {
       allow read: if signedIn();
@@ -117,6 +117,13 @@ service cloud.firestore {
         && changes(['status', 'doneAt'])
         && request.resource.data.status == 'DONE'
         && request.resource.data.doneAt == request.time;
+      // "Doručené" tapped by mistake: within a day the same driver takes it back, it is on the way again.
+      allow update: if signedIn() && resource.data.status == 'DONE'
+        && linkedDriver(resource.data.driverId)
+        && changes(['status', 'doneAt'])
+        && request.resource.data.status == 'IN_PROGRESS'
+        && request.resource.data.doneAt == null
+        && resource.data.doneAt > request.time - duration.value(24, 'h');
       allow update: if signedIn() && resource.data.status == 'IN_PROGRESS'
         && linkedDriver(resource.data.driverId)
         && changes(['status', 'driverId', 'driverName', 'takenAt'])

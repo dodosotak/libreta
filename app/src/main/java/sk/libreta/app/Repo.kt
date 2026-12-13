@@ -731,6 +731,25 @@ object Repo {
             }
     }
 
+    /** How long the driver can take back an own "Doručené" (the rules allow the same). */
+    const val UNDO_HOURS = 24L
+
+    /** What [driverId] delivered in the last [UNDO_HOURS], newest first – a wrong tap can be taken back. */
+    fun listenDelivered(driverId: String, onChange: (List<Delivery>) -> Unit): ListenerRegistration {
+        val since = Timestamp(java.util.Date(System.currentTimeMillis() - UNDO_HOURS * 3_600_000))
+        return deliveries.whereGreaterThan("doneAt", since).orderBy("doneAt", Query.Direction.DESCENDING).addSnapshotListener { snap, e ->
+            if (e != null) return@addSnapshotListener listenFailed(e)
+            onChange(snap!!.documents.mapNotNull(::toDelivery).filter { it.status == DeliveryStatus.DONE && it.driverId == driverId })
+        }
+    }
+
+    /** "Doručené" was tapped by mistake: the delivery is on the way again with the same driver. */
+    fun undoDelivered(delivery: Delivery) {
+        deliveries.document(delivery.id)
+            .update(mapOf("status" to DeliveryStatus.IN_PROGRESS.name, "doneAt" to null))
+            .addOnFailureListener { report(Exception("Zásielku sa nepodarilo vrátiť. Ozvi sa majiteľovi.", it)) }
+    }
+
     /** The driver delivered it; everyone sees it done. */
     fun finishDelivery(delivery: Delivery) {
         deliveries.document(delivery.id)

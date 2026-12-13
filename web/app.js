@@ -201,6 +201,9 @@ let vacationUnsubscribe = null;
 /** The work day's deliveries (all drivers share them) and the ones not delivered yet of any day. */
 let dayDeliveries = [];
 let unfinishedDeliveries = [];
+/** Own deliveries delivered in the last UNDO_HOURS – a wrong tap can be taken back (the rules allow the same). */
+let deliveredLately = [];
+const UNDO_HOURS = 24;
 let deliveriesDay = null;
 let deliveriesDayUnsubscribe = null;
 /** Drivers' last sent positions (locations/{driverId}); listened once this phone's link is recorded. */
@@ -274,6 +277,7 @@ function stopListening() {
   vacationFrom = null;
   deliveriesDayUnsubscribe = null;
   deliveriesDay = null;
+  deliveredLately = [];
 }
 
 /** Absences after the date the vacation balance counts from; listens again when the owner changes that date. */
@@ -318,6 +322,10 @@ function showMain() {
   }));
   unsubscribers.push(onSnapshot(query(collection(db, "deliveries"), where("status", "in", ["OPEN", "IN_PROGRESS"])), (snap) => {
     unfinishedDeliveries = snap.docs.map(deliveryOf);
+    renderDeliveries();
+  }));
+  unsubscribers.push(onSnapshot(query(collection(db, "deliveries"), where("doneAt", ">", new Date(Date.now() - UNDO_HOURS * 3600000)), orderBy("doneAt", "desc")), (snap) => {
+    deliveredLately = snap.docs.map(deliveryOf).filter((d) => d.status === "DONE" && d.driverId === driverId);
     renderDeliveries();
   }));
   unsubscribers.push(onSnapshot(collection(db, "vehicles"), (snap) => {
@@ -678,6 +686,25 @@ function renderDeliveries() {
   $("delivery-list").hidden = !list.length;
   $("deliveries-empty").textContent = all.length ? "Všetko je doručené 👍" : "Zatiaľ žiadne zásielky – majiteľ ich zadá pred smenou.";
   $("deliveries-empty").hidden = list.length > 0;
+  $("delivered-button").hidden = !deliveredLately.length || !active;
+  $("delivered-button").textContent = `Omylom doručená? Vrátiť späť (${deliveredLately.length})`;
+}
+
+$("delivered-button").addEventListener("click", undoDelivered);
+
+/** Like showDelivered in the Android app: the chosen delivery is on the way again. */
+async function undoDelivered() {
+  const result = await dialog({
+    title: "Vrátiť medzi nedoručené",
+    message: "Vyber zásielku, ktorú si omylom označil ako doručenú.",
+    body: `<div class="choices">${deliveredLately.map((d) => `<label class="choice"><input type="radio" name="id" value="${escape(d.id)}">`
+      + `${escape([d.title, d.place, deliveryStatus(d)].filter(Boolean).join(" · "))}</label>`).join("")}</div>`,
+    ok: "Vrátiť",
+    validate: (data) => (data.get("id") ? null : "Vyber zásielku."),
+  });
+  if (!result) return;
+  updateDoc(doc(db, "deliveries", String(result.get("id"))), { status: "IN_PROGRESS", doneAt: null })
+    .catch(() => showError(new Error("Zásielku sa nepodarilo vrátiť. Ozvi sa majiteľovi.")));
 }
 
 $("delivery-list").addEventListener("click", (e) => {
