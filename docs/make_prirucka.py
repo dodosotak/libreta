@@ -17,7 +17,7 @@ from reportlab.platypus import (
 )
 from reportlab.platypus.tableofcontents import TableOfContents
 
-VERSION = "1.25"
+VERSION = "1.28"
 DATE = "december 2026"
 OUT = Path(__file__).with_name("Libreta-prirucka.pdf")
 
@@ -206,14 +206,16 @@ def build():
                "je v prehľade označená, aby ju majiteľ videl.")]
     s += [note("Ak ste smenu zabudli ukončiť, ťuknite <b>Ukončiť</b> a potom <b>Skončil som skôr</b> a zadajte skutočný "
                "čas. Čas už zapísanej smeny opravíte ťuknutím na ňu v zozname (kým majiteľ mesiac neuzavrie). "
-               "Majiteľ vidí pôvodný aj nový čas.")]
+               "Majiteľ vidí pôvodný aj nový čas. Smenu, ktorá v zozname nemá byť (začatá omylom, zapísaná dvakrát), "
+               "tam aj <b>vymažete</b>.")]
     s += [p("Voľno", h2)]
     s += [p("Tlačidlo <b>Požiadať o dovolenku / lekára</b>: dovolenka (dni od–do), lekár alebo sprevádzanie k lekárovi "
             "(aj na hodiny). Žiadosť čaká, kým ju majiteľ schváli alebo zamietne; čakajúcu žiadosť môžete sami "
             "zrušiť. Brigádnici dovolenku ani lekára v aplikácii nemajú.")]
     s += [p("Zásielky", h2)]
     s += [p("Tlačidlo <b>Zásielky</b> ukazuje <b>vaše</b> zásielky na ceste a <b>voľné</b> zásielky, ktoré si môže vziať "
-            "ktokoľvek. Zásielky iných vodičov nevidíte.")]
+            "ktokoľvek. Zásielky iných vodičov nevidíte. Na konci zoznamu sú zásielky, ktoré vám majiteľ "
+            "<b>naplánoval na ďalšie dni</b>.")]
     s += [bullets(
         "<b>Beriem</b> – voľná zásielka je odteraz vaša. Keby ju v tej istej chvíli vzal iný vodič, aplikácia povie kto.",
         "<b>Doručené</b> – zásielka zmizne z vášho zoznamu (u majiteľa ostáva).",
@@ -272,13 +274,13 @@ def build():
     s += [p("Zásielky", h2)]
     s += [bullets(
         "Zásielky pre vybraný deň. Filtre: <b>Moje</b> (tie, ktoré veziete vy), <b>Všetky</b>, <b>Voľné</b> a podľa vodiča.",
-        "<b>+</b> pridá zásielku ručne (názov, adresa, poznámka, telefón, kto ju vezie).",
+        "<b>+</b> pridá zásielku ručne (názov, adresa, poznámka, telefón, deň, kto ju vezie).",
         "<b>Skopírovať z iného dňa</b> – vyberiete zásielky z iného dňa; rovnaké sa druhýkrát nepridajú.",
-        "Malé tlačidlo s fotoaparátom – odfotenie nákladného listu (ako u vodiča, kap. 2). Na konci vyberiete, komu "
-        "zásielky dať: <b>Ja – idem sám</b> (trasa od vás), <b>vodičovi</b> (trasa od skladu Vodomeračská 1, Košice) "
+        "Malé tlačidlo s fotoaparátom – odfotenie nákladného listu (ako u vodiča, kap. 2). Na konci vyberiete "
+        "<b>deň</b> (dnes, zajtra alebo iný – dá sa plánovať dopredu) a komu zásielky dať: <b>Ja – idem sám</b> (trasa od vás), <b>vodičovi</b> (trasa od skladu Vodomeračská 1, Košice) "
         "alebo <b>Nikomu – voľné</b>.",
         "Ťuknutím na zásielku ju upravíte alebo pridelíte (<b>Vezie: nikto / ja / vodič / doručená</b>), pri voľnej "
-        "tlačidlo <b>Beriem</b>. Pri pridelení sa adresa nájde na mape.",
+        "tlačidlo <b>Beriem</b>. Pri pridelení sa adresa nájde na mape. Zmenou <b>dňa</b> ju presuniete na iný deň.",
     )]
     s += [p("Zamestnanci", h2)]
     s += [bullets(

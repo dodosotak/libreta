@@ -457,6 +457,7 @@ async function endShift() {
  * The driver corrects the times of an own shift, typically one they forgot to end – like showEditTimesDialog and
  * Repo.editShiftTimes in the Android app: the original times stay in origStart/origEnd for the owner.
  * End before start = next day. [kmEnd]: already entered when ending a running shift.
+ * Ticking "Vymazať" deletes the shift instead (after a confirmation).
  */
 async function editTimes(shift, kmEnd = null) {
   const build = (data) => {
@@ -471,7 +472,7 @@ async function editTimes(shift, kmEnd = null) {
   };
   const asksKm = !shift.end && !!shift.vehicle;
   const result = await dialog({
-    title: "Opraviť čas smeny",
+    title: "Upraviť smenu",
     message: "Majiteľ uvidí, že si čas zmenil, aj pôvodný čas. Koniec skôr ako začiatok znamená nasledujúci deň."
       + (shift.end ? "" : " Ak smena ešte prebieha, nechaj „Do“ prázdne."),
     body: `<label class="field"><span>Deň začiatku</span><input name="date" type="date" required max="${dateKey(new Date())}" value="${dateKey(shift.start)}"></label>
@@ -479,9 +480,11 @@ async function editTimes(shift, kmEnd = null) {
         <label class="field"><span>Od</span><input name="start" type="time" required value="${hhmm(shift.start)}"></label>
         <label class="field"><span>Do</span><input name="end" type="time" ${shift.end ? "required" : ""} value="${shift.end ? hhmm(shift.end) : ""}"></label>
       </div>`
-      + (asksKm ? `<label class="field"><span>Km na konci${shift.kmStart != null ? ` (začiatok ${shift.kmStart})` : ""}</span><input name="km" inputmode="numeric" pattern="[0-9]*" value="${kmEnd ?? ""}"></label>` : ""),
+      + (asksKm ? `<label class="field"><span>Km na konci${shift.kmStart != null ? ` (začiatok ${shift.kmStart})` : ""}</span><input name="km" inputmode="numeric" pattern="[0-9]*" value="${kmEnd ?? ""}"></label>` : "")
+      + `<div class="choices"><label class="choice"><input type="checkbox" name="delete" value="1">🗑 Vymazať celú smenu</label></div>`,
     ok: "Uložiť",
     validate: (data) => {
+      if (data.get("delete")) return null;
       const s = build(data);
       if (!s || (shift.end && !s.end)) return "Vyplň deň a časy.";
       if (s.start > new Date() || (s.end && s.end > new Date())) return "Čas smeny nemôže byť v budúcnosti.";
@@ -492,6 +495,7 @@ async function editTimes(shift, kmEnd = null) {
     },
   });
   if (!result) return;
+  if (result.get("delete")) return deleteShift(shift);
   const s = build(result);
   if (timeKey(s.start) === shift.raw.start && (s.end ? timeKey(s.end) : null) === (shift.raw.end ?? null)) return;
   if (!(await noOverlap(s, shift.id))) return;
@@ -505,6 +509,18 @@ async function editTimes(shift, kmEnd = null) {
   if (asksKm && s.end && km != null) update.kmEnd = km;
   updateDoc(doc(shiftsRef(), shift.id), update)
     .catch(() => showError(new Error("Zmenu sa nepodarilo uložiť – mesiac je možno už uzavretý. Ozvi sa majiteľovi.")));
+}
+
+/** Like Repo.deleteOwnShift in the Android app; the rules refuse it in a closed month. */
+async function deleteShift(shift) {
+  const ok = await dialog({
+    title: "Vymazať smenu?",
+    message: `${day(shift.start)} ${hhmm(shift.start)} – ${shift.end ? hhmm(shift.end) : "prebieha"}. Smena sa nezaráta do odpracovaných hodín a nedá sa vrátiť späť.`,
+    ok: "Vymazať",
+  });
+  if (!ok) return;
+  deleteDoc(doc(shiftsRef(), shift.id))
+    .catch(() => showError(new Error("Smenu sa nepodarilo vymazať – mesiac je možno už uzavretý. Ozvi sa majiteľovi.")));
 }
 
 /** False (and says why) when the times overlap another shift than [exceptId] or it can't be checked. */
@@ -608,7 +624,12 @@ function listenDeliveries() {
 const tsTime = (ts) => (ts?.toDate ? hhmm(ts.toDate()) : "");
 
 function deliveryStatus(d) {
-  if (d.status === "IN_PROGRESS") return `🚚 vezie ${d.driverName || ""}${d.takenAt ? ` od ${tsTime(d.takenAt)}` : ""}`;
+  if (d.status === "IN_PROGRESS" && d.date > dateKey(new Date())) return `📅 naplánovaná – ${d.driverName || ""}`;
+  if (d.status === "IN_PROGRESS") {
+    // Given to the driver before its day: that time says nothing about the run.
+    const sameDay = d.takenAt?.toDate && dateKey(d.takenAt.toDate()) >= d.date;
+    return `🚚 vezie ${d.driverName || ""}${sameDay ? ` od ${tsTime(d.takenAt)}` : ""}`;
+  }
   if (d.status === "DONE") return `✅ doručil ${d.driverName || ""} ${tsTime(d.doneAt)}`.trim();
   return "voľná";
 }
@@ -624,22 +645,30 @@ function visibleDeliveries() {
   return [...all.values()].sort((a, b) => rank(a) - rank(b) || a.date.localeCompare(b.date) || (a.order || 0) - (b.order || 0));
 }
 
+/** The driver's own deliveries planned for the days after the work day. */
+const plannedDeliveries = () => unfinishedDeliveries
+  .filter((d) => d.date > workDay() && d.driverId === driverId)
+  .sort((a, b) => a.date.localeCompare(b.date) || (a.order || 0) - (b.order || 0));
+
 function renderDeliveries() {
   if (!driver) return;
   // Only own deliveries and the free ones to take – not other drivers' ones (like the Android app).
   const all = visibleDeliveries().filter((d) => d.status === "OPEN" || d.driverId === driverId);
   // Delivered ones drop out of the driver's list (the owner still sees them); the count above keeps them.
-  const list = all.filter((d) => d.status !== "DONE");
+  const planned = plannedDeliveries();
+  const list = [...all.filter((d) => d.status !== "DONE"), ...planned];
   const key = workDay();
   $("deliveries-day").textContent = key === dateKey(new Date()) ? "" : `· ${day(parseDate(key))}`;
   const n = (s) => all.filter((d) => d.status === s).length;
   $("deliveries-counts").textContent = [
     n("OPEN") && `voľné ${n("OPEN")}`, n("IN_PROGRESS") && `vezú sa ${n("IN_PROGRESS")}`, n("DONE") && `doručené ${n("DONE")}`,
+    planned.length && `naplánované ${planned.length}`,
   ].filter(Boolean).join(" · ");
   const active = driver.active !== false;
   $("delivery-list").innerHTML = list.map((d) => {
-    const mine = d.driverId === driverId && d.status === "IN_PROGRESS";
-    const sub = [d.date !== key ? `z ${day(parseDate(d.date))}` : null, d.place, d.note, d.phone ? `📞 ${d.phone}` : null, deliveryStatus(d)].filter(Boolean).join(" · ");
+    const ahead = d.date > key;
+    const mine = d.driverId === driverId && d.status === "IN_PROGRESS" && !ahead;
+    const sub = [d.date !== key ? `${ahead ? "📅 na" : "z"} ${day(parseDate(d.date))}` : null, d.place, d.note, d.phone ? `📞 ${d.phone}` : null, deliveryStatus(d)].filter(Boolean).join(" · ");
     const button = d.status === "OPEN" && active ? `<button class="small-button" data-take="${escape(d.id)}">Beriem</button>`
       : mine ? `<button class="small-button done-button" data-done="${escape(d.id)}">Doručené</button>` : "";
     const cls = ["delivery", d.status === "DONE" ? "done" : "", mine ? "mine" : ""].filter(Boolean).join(" ");
@@ -652,7 +681,7 @@ function renderDeliveries() {
 }
 
 $("delivery-list").addEventListener("click", (e) => {
-  const find = (id) => visibleDeliveries().find((d) => d.id === id);
+  const find = (id) => [...visibleDeliveries(), ...plannedDeliveries()].find((d) => d.id === id);
   const take = e.target.closest("[data-take]");
   const done = e.target.closest("[data-done]");
   const row = e.target.closest("[data-delivery]");
@@ -713,7 +742,7 @@ async function deliveryDetail(d) {
   ].filter(Boolean);
   const result = await dialog({
     title: d.title || "Zásielka",
-    message: [d.note, d.date !== workDay() ? `Zásielka z ${day(parseDate(d.date))}` : null, deliveryStatus(d)].filter(Boolean).join("\n"),
+    message: [d.note, d.date !== workDay() ? `Zásielka ${d.date > workDay() ? "na" : "z"} ${day(parseDate(d.date))}` : null, deliveryStatus(d)].filter(Boolean).join("\n"),
     body: choices.length ? `<div class="choices">${choices.map(([v, label], i) => `<label class="choice"><input type="radio" name="action" value="${v}" ${i === 0 ? "checked" : ""}>${escape(label)}</label>`).join("")}</div>` : "",
     ok: choices.length ? "Potvrdiť" : "Zavrieť",
   });
@@ -1710,7 +1739,7 @@ function renderOfficeDeliveries() {
   const list = [...officeDeliveries].sort((a, b) => (RANK[a.status] || 1) - (RANK[b.status] || 1) || (a.order || 0) - (b.order || 0));
   const n = (s) => list.filter((d) => d.status === s).length;
   $("office-delivery-counts").textContent = [
-    n("OPEN") && `voľné ${n("OPEN")}`, n("IN_PROGRESS") && `vezú sa ${n("IN_PROGRESS")}`, n("DONE") && `doručené ${n("DONE")}`,
+    n("OPEN") && `voľné ${n("OPEN")}`, n("IN_PROGRESS") && `${key > today ? "pridelené" : "vezú sa"} ${n("IN_PROGRESS")}`, n("DONE") && `doručené ${n("DONE")}`,
   ].filter(Boolean).join(" · ");
   $("office-delivery-list").innerHTML = list.map((d) => {
     const sub = [d.place, d.note, d.phone ? `📞 ${d.phone}` : null].filter(Boolean).join(" · ");

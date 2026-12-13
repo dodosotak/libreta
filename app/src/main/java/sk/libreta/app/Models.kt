@@ -374,11 +374,18 @@ data class Delivery(
     val takenAt: LocalDateTime? = null,
     val doneAt: LocalDateTime? = null,
 ) {
-    /** "vezie Jano od 14:05", "doručil Jano 14:40", "voľná". */
+    /** Planned for a later day than [today]. */
+    fun isAhead(today: LocalDate = LocalDate.now()) = date.isAfter(today)
+
+    /** "vezie Jano od 14:05", "naplánovaná – Jano" (a later day), "doručil Jano 14:40", "voľná". */
     val statusText: String
         get() = when (status) {
             DeliveryStatus.OPEN -> "voľná"
-            DeliveryStatus.IN_PROGRESS -> "🚚 vezie ${driverName.orEmpty()}" + (takenAt?.let { " od ${it.format(Fmt.TIME)}" } ?: "")
+            DeliveryStatus.IN_PROGRESS -> if (isAhead()) "📅 naplánovaná – ${driverName.orEmpty()}" else {
+                // Given to the driver before its day: that time says nothing about the run.
+                "🚚 vezie ${driverName.orEmpty()}" +
+                    (takenAt?.takeIf { !it.toLocalDate().isBefore(date) }?.let { " od ${it.format(Fmt.TIME)}" } ?: "")
+            }
             DeliveryStatus.DONE -> "✅ doručil ${driverName.orEmpty()}" + (doneAt?.let { " ${it.format(Fmt.TIME)}" } ?: "")
         }
 

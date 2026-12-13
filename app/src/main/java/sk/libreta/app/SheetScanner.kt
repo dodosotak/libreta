@@ -1,6 +1,7 @@
 package sk.libreta.app
 
 import android.Manifest
+import android.app.DatePickerDialog
 import android.net.Uri
 import android.text.InputType
 import android.view.Gravity
@@ -32,13 +33,15 @@ import java.time.LocalTime
  * driver's own deliveries in that order, with the recipients' phone numbers. Then the route opens on the map.
  *
  * In the office the owner chooses who gets them: the owner going alone ([Delivery.BY_OWNER]), a driver (the route then
- * starts at the depot), or nobody – free deliveries the drivers take as usual.
+ * starts at the depot), or nobody – free deliveries the drivers take as usual. Before that he picks the day, so a sheet
+ * can be planned ahead.
  *
  * Create it as a property of the activity or fragment ([caller]; it registers for the camera's result).
  */
 class SheetScanner(
     caller: ActivityResultCaller,
     private val host: () -> AppCompatActivity,
+    /** The day shown on the screen: a driver's scan goes there, in the office it is offered among the days to pick. */
     private val workDay: () -> LocalDate,
     /** Deliveries already in the list – shipments with the same number are offered unticked. */
     private val existing: () -> List<Delivery>,
@@ -46,8 +49,8 @@ class SheetScanner(
     private val driver: (() -> Driver?)? = null,
     /** In the office: the drivers to choose from. */
     private val drivers: () -> List<Driver> = { emptyList() },
-    /** After saving: who got the deliveries ([Delivery.driverId], null = free ones). */
-    private val onSaved: (String?) -> Unit = {},
+    /** After saving: who got the deliveries ([Delivery.driverId], null = free ones) and for which day. */
+    private val onSaved: (String?, LocalDate) -> Unit = { _, _ -> },
 ) {
     private val activity: AppCompatActivity get() = host()
 
@@ -57,6 +60,8 @@ class SheetScanner(
     /** Shipments read so far (a sheet may have more pages), in the sheet's order. */
     private val found = mutableListOf<ScannedStop>()
     private val chosen = mutableMapOf<String, Boolean>()
+    /** The day the deliveries are being planned for. */
+    private var day: LocalDate = LocalDate.now()
 
     private val photo: Uri by lazy {
         val file = File(activity.cacheDir, "scans/sheet.jpg").apply { parentFile?.mkdirs() }
@@ -218,7 +223,58 @@ class SheetScanner(
                 return@setOnClickListener
             }
             dialog.dismiss()
-            chooseTarget(picked)
+            if (driver != null) {
+                day = workDay()
+                chooseTarget(picked)
+            } else {
+                chooseDay(picked)
+            }
+        }
+    }
+
+    /** In the office: for which day – today, tomorrow, the day shown in the list, or any other from the calendar. */
+    private fun chooseDay(stops: List<ScannedStop>) {
+        val today = LocalDate.now()
+        val days = listOf(today, today.plusDays(1), workDay()).distinct()
+        val labels = days.map {
+            when (it) {
+                today -> "Dnes – ${it.format(Fmt.DAY)}"
+                today.plusDays(1) -> "Zajtra – ${it.format(Fmt.DAY)}"
+                else -> it.format(Fmt.DAY)
+            }
+        } + "Iný deň…"
+        MaterialAlertDialogBuilder(activity)
+            .setTitle("Na ktorý deň?")
+            .setIcon(R.drawable.ic_event)
+            .setItems(labels.toTypedArray()) { _, which ->
+                val picked = days.getOrNull(which)
+                if (picked != null) return@setItems checkDay(stops, picked)
+                val start = maxOf(workDay(), today.plusDays(1))
+                DatePickerDialog(
+                    activity, { _, y, m, d -> checkDay(stops, LocalDate.of(y, m + 1, d)) },
+                    start.year, start.monthValue - 1, start.dayOfMonth,
+                ).apply { setOnCancelListener { chooseDay(stops) } }.show()
+            }
+            .setNegativeButton("Späť") { _, _ -> review() }
+            .show()
+    }
+
+    /** The list showed only the duplicates of the day on the screen; another day may already have some of these too. */
+    private fun checkDay(stops: List<ScannedStop>, picked: LocalDate) {
+        day = picked
+        if (picked == workDay()) return chooseTarget(stops)
+        Repo.getDeliveries(picked) { list ->
+            if (activity.isFinishing || activity.isDestroyed) return@getDeliveries
+            val known = list.orEmpty().mapNotNull { it.ref.ifBlank { null } }.toSet()
+            val fresh = stops.filter { it.ref !in known }
+            if (fresh.size == stops.size) return@getDeliveries chooseTarget(stops)
+            val builder = MaterialAlertDialogBuilder(activity)
+                .setTitle("Niektoré tam už sú")
+                .setMessage("Na ${picked.format(Fmt.DAY)} je už zapísaných ${stops.size - fresh.size} z ${stops.size} vybraných zásielok.")
+                .setNeutralButton("Pridať všetky") { _, _ -> chooseTarget(stops) }
+                .setNegativeButton("Späť") { _, _ -> chooseDay(stops) }
+            if (fresh.isNotEmpty()) builder.setPositiveButton("Len nové (${fresh.size})") { _, _ -> chooseTarget(fresh) }
+            builder.show()
         }
     }
 
@@ -238,12 +294,12 @@ class SheetScanner(
             active.map { "${it.name} (trasa od skladu)" } +
             "Nikomu – voľné, vodiči si ich rozoberú"
         MaterialAlertDialogBuilder(activity)
-            .setTitle("Komu dať ${Fmt.count(stops.size, "zásielku", "zásielky", "zásielok")}?")
+            .setTitle("${day.format(Fmt.DAY)} – komu dať ${Fmt.count(stops.size, "zásielku", "zásielky", "zásielok")}?")
             .setItems(labels.toTypedArray()) { _, which ->
                 val target = targets[which]
                 if (target.fromHere) withLocationPermission { plan(stops, target) } else plan(stops, target)
             }
-            .setNegativeButton("Späť") { _, _ -> review() }
+            .setNegativeButton("Späť") { _, _ -> chooseDay(stops) }
             .show()
     }
 
@@ -291,7 +347,7 @@ class SheetScanner(
                 // The run starts now only when it is today's; a sheet scanned ahead (another day, or the evening before)
                 // starts in the morning – otherwise every window looks missed and the order chases them instead of the road.
                 val clock = LocalTime.now().let { it.hour * 60 + it.minute }
-                val now = if (workDay() == LocalDate.now()) maxOf(clock, DAY_START) else DAY_START
+                val now = if (day == LocalDate.now()) maxOf(clock, DAY_START) else DAY_START
                 val plan = ScanPlan(
                     stops, start = here ?: depot,
                     startText = when {
@@ -346,18 +402,19 @@ class SheetScanner(
 
     private fun save(plan: ScanPlan, target: Target) {
         val act = activity
+        val day = day
         plan.remember()
         val deliveries = plan.order.map { i ->
             val s = plan.stops[i]
             val spot = plan.spots[i]
             Delivery(
-                date = workDay(), title = s.title.ifBlank { s.address }, place = s.address,
+                date = day, title = s.title.ifBlank { s.address }, place = s.address,
                 note = s.note + if (spot?.approximate == true) " · poloha na mape len podľa obce" else "",
                 phone = s.phone, lat = spot?.point?.lat, lng = spot?.point?.lng, ref = s.ref, scanned = true,
             )
         }
         val progress = Progress(act, "Ukladám…")
-        Repo.addScannedDeliveries(deliveries, target.id, target.name, workDay()) { error ->
+        Repo.addScannedDeliveries(deliveries, target.id, target.name, day) { error ->
             progress.dismiss()
             if (act.isFinishing || act.isDestroyed) return@addScannedDeliveries
             if (error != null) {
@@ -366,29 +423,30 @@ class SheetScanner(
             }
             found.clear()
             chosen.clear()
-            onSaved(target.id)
+            onSaved(target.id, day)
             val count = Fmt.count(deliveries.size, "zásielka", "zásielky", "zásielok")
+            val on = if (day == LocalDate.now()) "" else " na ${day.format(Fmt.DAY)}"
             Toast.makeText(
                 act,
                 when {
-                    target.id == null -> "Pridané ako voľné: $count"
-                    target.fromHere -> "Pridané: $count"
-                    else -> "${target.name} dostal $count aj s trasou"
+                    target.id == null -> "Pridané ako voľné$on: $count"
+                    target.fromHere -> "Pridané$on: $count"
+                    else -> "${target.name} – pridelené$on: $count aj s trasou"
                 },
                 Toast.LENGTH_LONG,
             ).show()
             // The route opens for whoever drives it on this phone.
-            if (target.fromHere && target.id != null) RouteMapActivity.open(act, target.id)
+            if (target.fromHere && target.id != null) RouteMapActivity.open(act, target.id, day)
         }
     }
 
-    private companion object {
+    companion object {
         /** When a run planned ahead starts: 7:00. */
-        private const val DAY_START = 7 * 60
+        const val DAY_START = 7 * 60
         /** Where the IKEA runs are loaded (the sheet's sender) – the start of a route planned for another driver. */
-        const val DEPOT_STREET = "Vodomeračská 1"
-        const val DEPOT_ZIP = "040 11"
-        const val DEPOT_CITY = "Košice"
+        private const val DEPOT_STREET = "Vodomeračská 1"
+        private const val DEPOT_ZIP = "040 11"
+        private const val DEPOT_CITY = "Košice"
     }
 
     private fun dp(value: Int) = (value * activity.resources.displayMetrics.density).toInt()

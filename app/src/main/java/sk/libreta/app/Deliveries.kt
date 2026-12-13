@@ -44,7 +44,7 @@ fun deliveryCounts(deliveries: List<Delivery>): String {
     return listOfNotNull(
         Fmt.count(deliveries.size, "zásielka", "zásielky", "zásielok"),
         by[DeliveryStatus.OPEN]?.let { "voľné $it" },
-        by[DeliveryStatus.IN_PROGRESS]?.let { "vezú sa $it" },
+        by[DeliveryStatus.IN_PROGRESS]?.let { if (deliveries.all { d -> d.isAhead() }) "pridelené $it" else "vezú sa $it" },
         by[DeliveryStatus.DONE]?.let { "doručené $it" },
     ).joinToString(" · ")
 }
@@ -68,6 +68,7 @@ fun assignDelivery(context: Context, delivery: Delivery, id: String, driverId: S
 /**
  * The owner adds a delivery for [date] or edits [existing]. "Uložiť a ďalšia" keeps the dialog open for the next one,
  * so a whole morning's list goes in quickly. "Kto ju vezie": free, the owner himself, one of [drivers] (or delivered).
+ * The day can be changed – to plan ahead, or to move a delivery to another day.
  */
 fun showDeliveryDialog(
     context: Context, date: LocalDate, existing: Delivery?, drivers: List<Driver> = emptyList(), onAdded: (Delivery) -> Unit = {},
@@ -108,9 +109,19 @@ fun showDeliveryDialog(
                 .show()
         }
     }
-    val form = dialogForm(context, title, place, note, phone, holderButton)
+    var day = date
+    val dayButton = MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+        setIconResource(R.drawable.ic_event)
+        gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
+        fun show() { text = "Deň: ${day.format(Fmt.DAY)}" }
+        show()
+        setOnClickListener {
+            DatePickerDialog(context, { _, y, m, d -> day = LocalDate.of(y, m + 1, d); show() }, day.year, day.monthValue - 1, day.dayOfMonth).show()
+        }
+    }
+    val form = dialogForm(context, title, place, note, phone, dayButton, holderButton)
     val builder = MaterialAlertDialogBuilder(context)
-        .setTitle(if (existing == null) "Nová zásielka – ${date.format(Fmt.DAY)}" else "Upraviť zásielku")
+        .setTitle(if (existing == null) "Nová zásielka" else "Upraviť zásielku")
         .setIcon(R.drawable.ic_package)
         .setView(form)
         .setPositiveButton("Uložiť", null)
@@ -135,8 +146,8 @@ fun showDeliveryDialog(
             return false
         }
         title.error = null
-        val saved = (existing ?: Delivery(date = date, title = t)).copy(
-            title = t.take(200), place = place.value.trim().take(200), note = note.value.trim().take(500),
+        val saved = (existing ?: Delivery(date = day, title = t)).copy(
+            date = day, title = t.take(200), place = place.value.trim().take(200), note = note.value.trim().take(500),
             phone = phone.value.trim().take(30),
         )
         val id = Repo.saveDelivery(saved)
@@ -144,6 +155,9 @@ fun showDeliveryDialog(
         if (changed) when (holder.status) {
             DeliveryStatus.IN_PROGRESS -> assignDelivery(context, saved, id, holder.driverId!!, holder.driverName.orEmpty())
             else -> if (existing != null) Repo.setDeliveryStatus(existing, holder.status)
+        }
+        if (existing != null && day != existing.date) {
+            Toast.makeText(context, "Presunuté na ${day.format(Fmt.DAY)}", Toast.LENGTH_SHORT).show()
         }
         if (existing == null) onAdded(saved.copy(id = id, status = holder.status, driverId = holder.driverId))
         return true
@@ -185,7 +199,7 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
     private val scanner = SheetScanner(
         this, host = { requireActivity() as androidx.appcompat.app.AppCompatActivity },
         workDay = { date }, existing = { dayItems }, drivers = { drivers },
-        onSaved = { driverId -> reveal(driverId) },
+        onSaved = { driverId, day -> reveal(driverId, day) },
     )
 
     private val adapter = RowAdapter<Delivery> { row, delivery ->
@@ -195,7 +209,7 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
         when {
             onMyWay -> row.itemView.setOnClickListener { showMine(delivery) }
             Session.canEdit(requireContext()) -> row.itemView.setOnClickListener {
-                showDeliveryDialog(requireContext(), date, delivery, assignable())
+                showDeliveryDialog(requireContext(), delivery.date, delivery, assignable())
             }
             Session.role(requireContext()) == Session.MANAGER -> row.itemView.setOnClickListener { showAssignDialog(delivery) }
             delivery.place.isNotBlank() -> row.itemView.setOnClickListener { navigateTo(requireContext(), delivery.place) }
@@ -279,7 +293,7 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
                     delivery.statusText,
                 ).joinToString("\n\n")
             )
-            .setNeutralButton("Upraviť") { _, _ -> showDeliveryDialog(context, date, delivery, assignable()) }
+            .setNeutralButton("Upraviť") { _, _ -> showDeliveryDialog(context, delivery.date, delivery, assignable()) }
         if (delivery.place.isNotBlank() || delivery.point != null) builder.setPositiveButton("Navigovať") { _, _ ->
             val point = delivery.point
             navigateTo(context, if (point != null) "${point.lat},${point.lng}" else delivery.place)
@@ -305,7 +319,7 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
         }
         val fab = view.findViewById<FloatingActionButton>(R.id.fab)
         fab.visibility = if (Session.canEdit(requireContext())) View.VISIBLE else View.GONE
-        fab.setOnClickListener { showDeliveryDialog(requireContext(), date, null, assignable()) { reveal(it.driverId) } }
+        fab.setOnClickListener { showDeliveryDialog(requireContext(), date, null, assignable()) { reveal(it.driverId, it.date) } }
         val copy = view.findViewById<View>(R.id.copy)
         copy.visibility = if (Session.canEdit(requireContext())) View.VISIBLE else View.GONE
         copy.setOnClickListener { pickCopySource() }
@@ -313,7 +327,7 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
         scan.visibility = if (Session.canEdit(requireContext())) View.VISIBLE else View.GONE
         scan.setOnClickListener { scanner.start() }
         route = view.findViewById(R.id.route)
-        route.setOnClickListener { RouteMapActivity.open(requireContext(), Delivery.BY_OWNER) }
+        route.setOnClickListener { RouteMapActivity.open(requireContext(), Delivery.BY_OWNER, maxOf(date, LocalDate.now())) }
     }
 
     /** Which day to copy from – the day before the shown one is offered first. */
@@ -362,7 +376,7 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
                 val chosen = list.filterIndexed { i, _ -> checked[i] }
                 if (chosen.isEmpty()) return@setOnClickListener
                 Repo.copyDeliveries(chosen, target)
-                reveal(null)
+                reveal(null, target)
                 Toast.makeText(context, "Skopírované: ${Fmt.count(chosen.size, "zásielka", "zásielky", "zásielok")}", Toast.LENGTH_SHORT).show()
                 dialog.dismiss()
             }
@@ -388,9 +402,13 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
         else -> d.driverId == key
     }
 
-    /** After adding deliveries for [driverId] (null = free): switches to a view that shows them, if this one doesn't. */
-    private fun reveal(driverId: String?) {
+    /** After adding deliveries for [driverId] (null = free) on [day]: switches to a view that shows them, if this one doesn't. */
+    private fun reveal(driverId: String?, day: LocalDate) {
         if (!isAdded) return
+        if (day != date) {
+            // In the background only the date: [onStart] listens to it.
+            if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) showDay(day) else date = day
+        }
         val key = when (driverId) {
             null -> FREE
             in Session.ownerDeliveryIds(requireContext()) -> MINE
@@ -494,7 +512,8 @@ class DeliveriesFragment : Fragment(R.layout.fragment_deliveries) {
 }
 
 /**
- * The driver's deliveries: the work day's list shared by all drivers plus deliveries left over from earlier days.
+ * The driver's deliveries: the work day's list shared by all drivers plus deliveries left over from earlier days, and
+ * at the end the driver's own ones planned for the coming days.
  * Take a free one ("Beriem"), mark it delivered ("Doručené" – it then leaves the driver's list,
  * the owner still sees it), or give it back.
  */
@@ -512,8 +531,8 @@ class DeliveriesActivity : androidx.appcompat.app.AppCompatActivity() {
 
     private val adapter = RowAdapter<Delivery> { row, delivery ->
         val mine = delivery.driverId == driverId
-        bindDeliveryRow(row, delivery, extra = if (delivery.date != workDay) "z ${delivery.date.format(Fmt.DAY)}" else null)
-        if (mine && delivery.status == DeliveryStatus.IN_PROGRESS) {
+        bindDeliveryRow(row, delivery, extra = dayText(delivery))
+        if (mine && delivery.status == DeliveryStatus.IN_PROGRESS && !delivery.isAhead(workDay)) {
             row.title.setTextColor(ContextCompat.getColor(this, R.color.on_shift))
         } else {
             row.title.setTextColor(com.google.android.material.color.MaterialColors.getColor(row.title, android.R.attr.textColorPrimary))
@@ -524,7 +543,7 @@ class DeliveriesActivity : androidx.appcompat.app.AppCompatActivity() {
                 row.action.text = "Beriem"
                 row.action.setOnClickListener { take(delivery) }
             }
-            mine && delivery.status == DeliveryStatus.IN_PROGRESS -> {
+            mine && delivery.status == DeliveryStatus.IN_PROGRESS && !delivery.isAhead(workDay) -> {
                 row.action.visibility = View.VISIBLE
                 row.action.text = "Doručené"
                 row.action.setOnClickListener { markDone(delivery) }
@@ -581,14 +600,18 @@ class DeliveriesActivity : androidx.appcompat.app.AppCompatActivity() {
         // Only own deliveries and the free ones to take – other drivers' ones are none of this driver's business.
         val all = (dayList + unfinished.filter { it.date < workDay }).distinctBy { it.id }
             .filter { it.status == DeliveryStatus.OPEN || it.driverId == driverId }
+        val ahead = unfinished.filter { it.isAhead(workDay) && it.driverId == driverId }
+            .sortedWith(compareBy<Delivery> { it.date }.thenBy { it.order })
         // Delivered ones drop out of the driver's list (the owner still sees them in the day's list).
         // Mine on the way first (in the planned route order), then free ones.
         fun mineOnTheWay(d: Delivery) = d.status == DeliveryStatus.IN_PROGRESS && d.driverId == driverId
         adapter.items = all.filter { it.status != DeliveryStatus.DONE }.sortedWith(
             compareBy<Delivery> { if (mineOnTheWay(it)) 0 else it.status.ordinal + 1 }
                 .thenBy { if (mineOnTheWay(it)) LocalDate.MIN else it.date }.thenBy { it.order }
-        )
-        supportActionBar?.subtitle = deliveryCounts(all).ifEmpty { null }
+        ) + ahead
+        supportActionBar?.subtitle = listOfNotNull(
+            deliveryCounts(all).ifEmpty { null }, if (ahead.isEmpty()) null else "naplánované ${ahead.size}",
+        ).joinToString(" · ").ifEmpty { null }
         empty.text = if (all.isEmpty()) {
             "Na dnes zatiaľ nie sú žiadne zásielky.\nMajiteľ ich zadá pred smenou, alebo odfoťte nákladný list tlačidlom s fotoaparátom."
         } else {
@@ -599,9 +622,20 @@ class DeliveriesActivity : androidx.appcompat.app.AppCompatActivity() {
         invalidateOptionsMenu()
     }
 
+    /** "z …" for one left over from an earlier day, "📅 na …" for a planned one, null for the work day's. */
+    private fun dayText(delivery: Delivery): String? = when {
+        delivery.date == workDay -> null
+        delivery.isAhead(workDay) -> "📅 na ${delivery.date.format(Fmt.DAY)}"
+        else -> "z ${delivery.date.format(Fmt.DAY)}"
+    }
+
+    /** The days with a route to show: the work day (with what is left from before) and the days planned ahead. */
+    private fun routeDays(): List<LocalDate> = adapter.items
+        .filter { it.driverId == driverId && it.status == DeliveryStatus.IN_PROGRESS && it.point != null }
+        .map { maxOf(it.date, workDay) }.distinct().sorted()
+
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
-        val hasRoute = adapter.items.any { it.driverId == driverId && it.status == DeliveryStatus.IN_PROGRESS && it.point != null }
-        if (hasRoute) {
+        if (routeDays().isNotEmpty()) {
             menu.add(Menu.NONE, MENU_ROUTE, Menu.NONE, "Trasa na mape").setIcon(R.drawable.ic_map)
                 .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
         }
@@ -610,7 +644,12 @@ class DeliveriesActivity : androidx.appcompat.app.AppCompatActivity() {
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         if (item.itemId == MENU_ROUTE) {
-            RouteMapActivity.open(this, driverId)
+            val days = routeDays()
+            if (days.size == 1) RouteMapActivity.open(this, driverId, days[0])
+            else if (days.isNotEmpty()) MaterialAlertDialogBuilder(this)
+                .setTitle("Trasa na ktorý deň?")
+                .setItems(days.map { it.format(Fmt.DAY) }.toTypedArray()) { _, which -> RouteMapActivity.open(this, driverId, days[which]) }
+                .show()
             return true
         }
         return super.onOptionsItemSelected(item)
@@ -652,7 +691,7 @@ class DeliveriesActivity : androidx.appcompat.app.AppCompatActivity() {
                     delivery.place.ifBlank { null }?.let { "📍 $it" },
                     delivery.phone.ifBlank { null }?.let { "📞 $it" },
                     delivery.note.ifBlank { null },
-                    if (delivery.date != workDay) "Zásielka z ${delivery.date.format(Fmt.DATE)}" else null,
+                    if (delivery.date != workDay) "Zásielka ${if (delivery.isAhead(workDay)) "na" else "z"} ${delivery.date.format(Fmt.DATE)}" else null,
                     delivery.statusText,
                 ).joinToString("\n\n")
             )

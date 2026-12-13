@@ -2,7 +2,8 @@ rules_version = '2';
 
 // Libreta: the owner sees and edits everything; the accountant sees everything read-only;
 // a driver's phone (anonymous sign-in, linked with a join code) reads its own record, starts/ends its own shifts
-// can add a forgotten past shift (marked with enteredAt) and correct the times of its own shifts (marked with editedAt).
+// can add a forgotten past shift (marked with enteredAt), correct the times of its own shifts (marked with editedAt)
+// and delete its own shifts.
 // A closed month (closures/{yyyy-MM}) can't be changed by anyone until the owner opens it again.
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -361,6 +362,8 @@ service cloud.firestore {
           && request.resource.data.origStart == resource.data.get('origStart', resource.data.start)
           && request.resource.data.origEnd == resource.data.get('origEnd', resource.data.end)
           && request.resource.data.editedAt == request.time;
+        // The driver deletes an own shift (started by mistake, entered twice), while the month is open.
+        allow delete: if isDriver() && driver().active == true && isOpen(resource.data.start);
       }
 
       match /absences/{absenceId} {

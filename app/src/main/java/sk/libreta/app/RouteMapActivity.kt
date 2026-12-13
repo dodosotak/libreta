@@ -19,6 +19,7 @@ import com.google.android.gms.maps.model.MarkerOptions
 import com.google.android.gms.maps.model.PolylineOptions
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import java.time.LocalDate
 import java.time.LocalTime
 import java.util.Locale
 
@@ -26,12 +27,15 @@ import java.util.Locale
  * The driver's own deliveries on the way, numbered on a Google map in the planned order, with the driver's live
  * position (the blue dot). "Navigovať celú trasu" hands the stops to Google Maps; "Prepočítať" plans the order again
  * from where the driver is now. A tap on a stop: navigate, call the recipient, mark delivered.
+ * Each day has its own route: today's (with what is left from earlier days) doesn't mix with a run planned ahead.
  */
 class RouteMapActivity : AppCompatActivity() {
 
     private lateinit var driverId: String
     /** Whose deliveries are on the route: the driver, or in the office the owner's own ones (also his driver record). */
     private lateinit var driverIds: Set<String>
+    private lateinit var day: LocalDate
+    private val ahead get() = day.isAfter(LocalDate.now())
     private lateinit var root: FrameLayout
     private lateinit var info: TextView
     private lateinit var bar: View
@@ -53,7 +57,8 @@ class RouteMapActivity : AppCompatActivity() {
         driverIds = if (driverId == Delivery.BY_OWNER && Session.canEdit(this)) Session.ownerDeliveryIds(this) else setOf(driverId)
         setContentView(R.layout.activity_list)
         setupScreen(padBottom = true)
-        title = "Trasa"
+        day = intent.getStringExtra(EXTRA_DAY)?.let(LocalDate::parse) ?: LocalDate.now()
+        title = if (ahead) "Trasa – ${day.format(Fmt.DAY)}" else "Trasa"
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
         root = findViewById(R.id.root)
         MapUi.attach(this, root) { m ->
@@ -105,6 +110,7 @@ class RouteMapActivity : AppCompatActivity() {
         Session.showErrors(this)
         listeners += Repo.listenUnfinishedDeliveries { all ->
             val mine = all.filter { it.driverId in driverIds && it.status == DeliveryStatus.IN_PROGRESS }
+                .filter { if (ahead) it.date == day else !it.date.isAfter(day) }
                 .sortedWith(compareBy<Delivery> { it.order }.thenBy { it.date })
             route = mine.filter { it.point != null }
             withoutPoint = mine.filter { it.point == null }
@@ -240,7 +246,7 @@ class RouteMapActivity : AppCompatActivity() {
             Thread {
                 val points = listOfNotNull(start) + stops.map { it.point!! }
                 val times = RouteMatrix.times(points)
-                val now = LocalTime.now().let { it.hour * 60 + it.minute }
+                val now = if (ahead) SheetScanner.DAY_START else LocalTime.now().let { it.hour * 60 + it.minute }
                 val order = RoutePlanner.order(
                     stops.map { d -> deliveryWindow(d.title).let { RoutePlanner.Stop(d.point!!, it?.first, it?.second) } },
                     hasStart = start != null, seconds = times.seconds, startMinute = now,
@@ -268,10 +274,12 @@ class RouteMapActivity : AppCompatActivity() {
         private const val MAX_STOPS = 10
 
         private const val EXTRA_DRIVER = "driver"
+        private const val EXTRA_DAY = "day"
 
-        /** [driverId]: whose deliveries – the driver of this phone, or [Delivery.BY_OWNER] in the office. */
-        fun open(context: Context, driverId: String) =
-            context.startActivity(Intent(context, RouteMapActivity::class.java).putExtra(EXTRA_DRIVER, driverId))
+        /** [driverId]: whose deliveries – the driver of this phone, or [Delivery.BY_OWNER] in the office; [day]: which day's run. */
+        fun open(context: Context, driverId: String, day: LocalDate) = context.startActivity(
+            Intent(context, RouteMapActivity::class.java).putExtra(EXTRA_DRIVER, driverId).putExtra(EXTRA_DAY, day.toString())
+        )
     }
 }
 

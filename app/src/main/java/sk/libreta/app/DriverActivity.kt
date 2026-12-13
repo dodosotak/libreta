@@ -267,10 +267,12 @@ class DriverActivity : AppCompatActivity() {
         val relevant = unfinishedDeliveries.filter { !it.date.isAfter(day) }
         val mine = relevant.count { it.status == DeliveryStatus.IN_PROGRESS && it.driverId == driverId }
         val free = relevant.count { it.status == DeliveryStatus.OPEN }
+        val ahead = unfinishedDeliveries.count { it.isAhead(day) && it.status == DeliveryStatus.IN_PROGRESS && it.driverId == driverId }
         deliveriesButton.text = listOfNotNull(
             "Zásielky",
             if (mine > 0) "vezieš $mine" else null,
             if (free > 0) "voľné $free" else null,
+            if (ahead > 0) "naplánované $ahead" else null,
         ).joinToString(" · ")
     }
 

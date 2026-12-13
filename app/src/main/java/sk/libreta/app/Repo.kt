@@ -510,6 +510,13 @@ object Repo {
         task.addOnFailureListener(::report)
     }
 
+    /** The driver deletes an own shift, e.g. one started by mistake; the rules refuse it in a closed month. */
+    fun deleteOwnShift(shift: Shift) {
+        shiftsOf(shift.driverId).document(shift.id).delete().addOnFailureListener {
+            report(Exception("Smenu sa nepodarilo vymazať – mesiac je možno už uzavretý. Ozvi sa majiteľovi.", it))
+        }
+    }
+
     fun deleteShift(shift: Shift) {
         shiftsOf(shift.driverId).document(shift.id).delete().addOnFailureListener(::report)
     }

@@ -523,6 +523,7 @@ fun showAbsenceDialog(context: Context, driverId: String, driver: Driver?, exist
 /**
  * The driver corrects the times of an own shift – typically one they forgot to end. An end time earlier than the start
  * means the next day, so a shift left running for days gets back under 24 hours. A running shift may stay running.
+ * "Vymazať" deletes a shift that shouldn't be there at all (after a confirmation).
  */
 fun showEditTimesDialog(context: Context, shift: Shift) {
     val view = LayoutInflater.from(context).inflate(R.layout.dialog_shift, null)
@@ -574,12 +575,23 @@ fun showEditTimesDialog(context: Context, shift: Shift) {
     refresh()
 
     val dialog = MaterialAlertDialogBuilder(context)
-        .setTitle("Opraviť čas smeny")
+        .setTitle("Upraviť smenu")
         .setIcon(R.drawable.ic_today)
         .setMessage("Majiteľ uvidí, že si čas zmenil, aj pôvodný čas.")
         .setView(view)
         .setPositiveButton("Uložiť", null)
         .setNegativeButton("Zrušiť", null)
+        .setNeutralButton("Vymazať") { _, _ ->
+            MaterialAlertDialogBuilder(context)
+                .setTitle("Vymazať smenu?")
+                .setMessage(
+                    "${shift.start.format(Fmt.DAY)} ${shift.start.format(Fmt.TIME)} – ${shift.end?.format(Fmt.TIME) ?: "prebieha"}" +
+                        "\n\nSmena sa nezaráta do odpracovaných hodín a nedá sa vrátiť späť."
+                )
+                .setPositiveButton("Vymazať") { _, _ -> Repo.deleteOwnShift(shift) }
+                .setNegativeButton("Zrušiť", null)
+                .show()
+        }
         .show()
     val save = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
     save.setOnClickListener {
