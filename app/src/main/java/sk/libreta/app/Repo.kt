@@ -525,11 +525,66 @@ object Repo {
 
     private val deliveries get() = db.collection("deliveries")
 
-    fun listenDeliveries(date: LocalDate, onChange: (List<Delivery>) -> Unit): ListenerRegistration =
-        deliveries.whereEqualTo("date", date.toString()).addSnapshotListener { snap, e ->
-            if (e != null) return@addSnapshotListener listenFailed(e)
-            onChange(snap!!.documents.mapNotNull(::toDelivery).sortedBy { it.order })
+    /** Deliveries hold the recipients' addresses and phone numbers: after this many days they are deleted (GDPR). */
+    private const val KEEP_DELIVERIES_DAYS = 90L
+
+    /**
+     * Runs in the owner's app (nobody else may delete them): deletes deliveries older than [KEEP_DELIVERIES_DAYS] and
+     * drivers' positions older than a day (they are shown only for [DriverLocation.SHOWN_HOURS] hours).
+     */
+    fun purgeOldPersonalData() {
+        val oldest = LocalDate.now().minusDays(KEEP_DELIVERIES_DAYS).toString()
+        val dayAgo = Timestamp(java.util.Date(System.currentTimeMillis() - 24 * 3_600_000L))
+        deleteAll(deliveries.whereLessThan("date", oldest))
+        deleteAll(locations.whereLessThan("at", dayAgo))
+    }
+
+    private fun deleteAll(query: Query) {
+        query.limit(PURGE_BATCH).get(Source.SERVER).addOnSuccessListener { snap ->
+            if (snap.isEmpty) return@addOnSuccessListener
+            val batch = db.batch()
+            snap.documents.forEach { batch.delete(it.reference) }
+            batch.commit()
+                .addOnSuccessListener { if (snap.size() >= PURGE_BATCH) deleteAll(query) }
+                .addOnFailureListener { Log.w("Libreta", "purge", it) }
+        }.addOnFailureListener { Log.w("Libreta", "purge", it) } // offline – next time
+    }
+
+    private const val PURGE_BATCH = 300L
+
+    /**
+     * Listens to deliveries. Only the office and phones linked to an active driver may read them, and a newly linked phone
+     * records its link ([linkPhone]) at the same moment – so a refusal is retried for a while before giving up quietly.
+     */
+    private fun listenToDeliveries(query: Query, onChange: (List<Delivery>) -> Unit) = object : ListenerRegistration {
+        private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        private var registration: ListenerRegistration? = null
+        private var retries = 0
+
+        init { listen() }
+
+        private fun listen() {
+            registration = query.addSnapshotListener { snap, e ->
+                when {
+                    e == null -> onChange(snap!!.documents.mapNotNull(::toDelivery))
+                    e.code != FirebaseFirestoreException.Code.PERMISSION_DENIED -> report(e)
+                    retries++ < 5 -> handler.postDelayed(::listen, 2000)
+                    else -> {
+                        Log.w("Libreta", "Deliveries refused", e)
+                        onChange(emptyList())
+                    }
+                }
+            }
         }
+
+        override fun remove() {
+            handler.removeCallbacksAndMessages(null)
+            registration?.remove()
+        }
+    }
+
+    fun listenDeliveries(date: LocalDate, onChange: (List<Delivery>) -> Unit): ListenerRegistration =
+        listenToDeliveries(deliveries.whereEqualTo("date", date.toString())) { list -> onChange(list.sortedBy { it.order }) }
 
     /** One read of a day's deliveries (for copying them to another day). */
     fun getDeliveries(date: LocalDate, onResult: (List<Delivery>?) -> Unit) {
@@ -557,10 +612,7 @@ object Repo {
 
     /** Deliveries not delivered yet, of any day – drivers also see ones left over from an earlier day. */
     fun listenUnfinishedDeliveries(onChange: (List<Delivery>) -> Unit): ListenerRegistration =
-        deliveries.whereIn("status", listOf(DeliveryStatus.OPEN.name, DeliveryStatus.IN_PROGRESS.name)).addSnapshotListener { snap, e ->
-            if (e != null) return@addSnapshotListener listenFailed(e)
-            onChange(snap!!.documents.mapNotNull(::toDelivery))
-        }
+        listenToDeliveries(deliveries.whereIn("status", listOf(DeliveryStatus.OPEN.name, DeliveryStatus.IN_PROGRESS.name)), onChange)
 
     /**
      * The owner's entry; editing keeps who has it and its status ([setDeliveryStatus] / [assignDelivery] change those).
@@ -737,9 +789,8 @@ object Repo {
     /** What [driverId] delivered in the last [UNDO_HOURS], newest first – a wrong tap can be taken back. */
     fun listenDelivered(driverId: String, onChange: (List<Delivery>) -> Unit): ListenerRegistration {
         val since = Timestamp(java.util.Date(System.currentTimeMillis() - UNDO_HOURS * 3_600_000))
-        return deliveries.whereGreaterThan("doneAt", since).orderBy("doneAt", Query.Direction.DESCENDING).addSnapshotListener { snap, e ->
-            if (e != null) return@addSnapshotListener listenFailed(e)
-            onChange(snap!!.documents.mapNotNull(::toDelivery).filter { it.status == DeliveryStatus.DONE && it.driverId == driverId })
+        return listenToDeliveries(deliveries.whereGreaterThan("doneAt", since).orderBy("doneAt", Query.Direction.DESCENDING)) { list ->
+            onChange(list.filter { it.status == DeliveryStatus.DONE && it.driverId == driverId })
         }
     }
 
@@ -769,7 +820,7 @@ object Repo {
     private val locations get() = db.collection("locations")
 
     /**
-     * Records which driver this phone belongs to (links/{uid}), so the rules let it see the other drivers' locations.
+     * Records which driver this phone belongs to (links/{uid}), so the rules let it see the deliveries and the other drivers' locations.
      * [onDone] true once the server has it (also when it was there already), false when it failed.
      */
     fun linkPhone(driverId: String, onDone: (Boolean) -> Unit = {}) {

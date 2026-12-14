@@ -71,11 +71,13 @@ service cloud.firestore {
       allow write: if isOwner();
     }
 
-    // Deliveries of a day (date "yyyy-MM-dd"), entered by the owner before the shift. All drivers see them:
+    // Deliveries of a day (date "yyyy-MM-dd"), entered by the owner before the shift. They hold the recipients' addresses
+    // and phone numbers, so only the office and phones linked to an active driver read them (an anonymous sign-in alone
+    // proves nothing); the owner's app deletes them after 90 days. All drivers see them:
     // a driver takes a free one (OPEN -> IN_PROGRESS, own driverId and name), marks it delivered (-> DONE, within a day back)
     // or gives it back (-> OPEN). Only the owner edits them; drivers add (and may delete) their own scanned ones.
     match /deliveries/{deliveryId} {
-      allow read: if signedIn();
+      allow read: if isActiveDriverPhone() || isOffice();
       allow write: if isOwner();
 
       function linkedDriver(id) {
@@ -165,7 +167,7 @@ service cloud.firestore {
     }
 
     // Which driver record this phone (anonymous uid) belongs to – written by the phone itself, so the rules can tell a
-    // linked driver from any other anonymous sign-in without knowing the driver's id (used for the locations below).
+    // linked driver from any other anonymous sign-in without knowing the driver's id (deliveries, locations, places).
     match /links/{uid} {
       allow get: if signedIn() && request.auth.uid == uid;
       allow create, update: if signedIn() && request.auth.uid == uid
@@ -270,12 +272,7 @@ service cloud.firestore {
       allow update: if isManager()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(managerFields());
 
-      // Linking a phone: the driver writes only its own uid into a record that is not linked to another phone.
-      allow update: if signedIn()
-        && (resource.data.uid == null || resource.data.uid == request.auth.uid)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uid'])
-        && request.resource.data.uid == request.auth.uid;
-      // Linking with the join code: knowing the code proves the driver, so it may take the record over from another
+      // Linking a phone needs the join code (the record's id alone is no secret): knowing the code proves the driver, so it may take the record over from another
       // (lost, reinstalled, signed-out) phone; that phone loses access.
       allow update: if signedIn()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uid', 'linkCode'])

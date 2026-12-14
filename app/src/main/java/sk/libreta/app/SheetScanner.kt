@@ -63,9 +63,10 @@ class SheetScanner(
     /** The day the deliveries are being planned for. */
     private var day: LocalDate = LocalDate.now()
 
+    /** The sheet has names and addresses on it, so the photo is deleted as soon as it has been read. */
+    private val photoFile get() = File(activity.cacheDir, "scans/sheet.jpg")
     private val photo: Uri by lazy {
-        val file = File(activity.cacheDir, "scans/sheet.jpg").apply { parentFile?.mkdirs() }
-        FileProvider.getUriForFile(activity, "${activity.packageName}.files", file)
+        FileProvider.getUriForFile(activity, "${activity.packageName}.files", photoFile.apply { parentFile?.mkdirs() })
     }
 
     private val takePicture = caller.registerForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
@@ -89,6 +90,7 @@ class SheetScanner(
     fun start() {
         found.clear()
         chosen.clear()
+        photoFile.delete()
         chooseSource(first = true)
     }
 
@@ -152,7 +154,10 @@ class SheetScanner(
                     else "Text z fotky sa nepodarilo prečítať (${it.message})."
                 )
             }
-            .addOnCompleteListener { recognizer.close() }
+            .addOnCompleteListener {
+                recognizer.close()
+                photoFile.delete()
+            }
     }
 
     private fun key(s: ScannedStop) = s.ref.ifBlank { s.address.lowercase() }

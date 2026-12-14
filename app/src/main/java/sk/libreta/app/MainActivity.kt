@@ -38,6 +38,7 @@ class MainActivity : AppCompatActivity() {
             true
         }
         if (savedInstanceState == null) nav.selectedItemId = R.id.nav_today
+        if (savedInstanceState == null && Session.canEdit(this)) Repo.purgeOldPersonalData()
 
         // The role can change on the server (e.g. the accountant's access was removed).
         Repo.checkRole { role ->

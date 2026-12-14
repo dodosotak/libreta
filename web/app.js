@@ -320,12 +320,12 @@ function showMain() {
       .reduce((sum, s) => sum + s.worked, 0);
     render();
   }));
-  unsubscribers.push(onSnapshot(query(collection(db, "deliveries"), where("status", "in", ["OPEN", "IN_PROGRESS"])), (snap) => {
-    unfinishedDeliveries = snap.docs.map(deliveryOf);
+  unsubscribers.push(listenToDeliveries(query(collection(db, "deliveries"), where("status", "in", ["OPEN", "IN_PROGRESS"])), (list) => {
+    unfinishedDeliveries = list;
     renderDeliveries();
   }));
-  unsubscribers.push(onSnapshot(query(collection(db, "deliveries"), where("doneAt", ">", new Date(Date.now() - UNDO_HOURS * 3600000)), orderBy("doneAt", "desc")), (snap) => {
-    deliveredLately = snap.docs.map(deliveryOf).filter((d) => d.status === "DONE" && d.driverId === driverId);
+  unsubscribers.push(listenToDeliveries(query(collection(db, "deliveries"), where("doneAt", ">", new Date(Date.now() - UNDO_HOURS * 3600000)), orderBy("doneAt", "desc")), (list) => {
+    deliveredLately = list.filter((d) => d.status === "DONE" && d.driverId === driverId);
     renderDeliveries();
   }));
   unsubscribers.push(onSnapshot(collection(db, "vehicles"), (snap) => {
@@ -616,6 +616,22 @@ const deliveryOf = (snap) => ({ id: snap.id, ...snap.data() });
 /** Deliveries belong to the day of the running shift – a night shift goes on past midnight. */
 const workDay = () => dateKey(open ? open.start : new Date());
 
+/**
+ * Listens to deliveries. The rules show them only to a linked phone, and a new one records its link (listenLocations) at
+ * the same moment – so a refusal is retried for a while. Returns the unsubscribe function.
+ */
+function listenToDeliveries(q, onList) {
+  let unsubscribe = null, timer = null, retries = 0;
+  const listen = () => {
+    unsubscribe = onSnapshot(q, (snap) => onList(snap.docs.map(deliveryOf)), (e) => {
+      console.warn("deliveries", e);
+      if (e.code === "permission-denied" && retries++ < 5) timer = setTimeout(listen, 2000);
+    });
+  };
+  listen();
+  return () => { clearTimeout(timer); unsubscribe(); };
+}
+
 /** Listens to the work day's list; again when the day changes (a shift started, midnight passed). */
 function listenDeliveries() {
   const key = workDay();
@@ -623,8 +639,8 @@ function listenDeliveries() {
   deliveriesDayUnsubscribe?.();
   deliveriesDay = key;
   dayDeliveries = [];
-  deliveriesDayUnsubscribe = onSnapshot(query(collection(db, "deliveries"), where("date", "==", key)), (snap) => {
-    dayDeliveries = snap.docs.map(deliveryOf);
+  deliveriesDayUnsubscribe = listenToDeliveries(query(collection(db, "deliveries"), where("date", "==", key)), (list) => {
+    dayDeliveries = list;
     renderDeliveries();
   });
 }

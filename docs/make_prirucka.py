@@ -17,7 +17,7 @@ from reportlab.platypus import (
 )
 from reportlab.platypus.tableofcontents import TableOfContents
 
-VERSION = "1.29"
+VERSION = "1.30"
 DATE = "december 2026"
 OUT = Path(__file__).with_name("Libreta-prirucka.pdf")
 
@@ -388,9 +388,12 @@ def build():
     s += [bullets(
         "Údaje sú v databáze Google Firebase (Európa). Každý vidí len to, čo potrebuje: vodič vlastné smeny a "
         "zásielky + voľné, účtovníčka a manažér prehľady, majiteľ všetko.",
-        "Fotka nákladného listu sa nikam neposiela – text sa číta v telefóne. Na hľadanie adries a ciest sa posiela "
+        "Zásielky (adresy a telefóny príjemcov) vidí len kancelária a telefóny aktívnych vodičov. Po <b>90 dňoch</b> sa "
+        "samy natrvalo vymažú – urobí to aplikácia majiteľa pri otvorení.",
+        "Fotka nákladného listu sa nikam neposiela – text sa číta v telefóne a fotka z aplikácie sa hneď potom zmaže. Na hľadanie adries a ciest sa posiela "
         "len adresa a súradnice, nie mená ani telefóny.",
-        "Polohy vodičov sa posielajú len počas smeny (alebo ťuknutím) a zobrazujú sa 8 hodín.",
+        "Polohy vodičov sa posielajú len počas smeny (alebo ťuknutím) a zobrazujú sa 8 hodín; staršie ako deň "
+        "sa vymažú.",
         "Aplikácia používa len bezplatné služby. V Google Cloud je nastavené upozornenie e-mailom, keby útrata "
         "prekročila 0,50 € za mesiac.",
     )]

@@ -172,7 +172,7 @@ class DriverActivity : AppCompatActivity() {
     private fun startListening() {
         listeners += Repo.listenDriver(driverId) { d ->
             if (d == null) return@listenDriver unlinked()
-            if (driver == null) Repo.linkPhone(driverId) // lets this phone see the other drivers' locations
+            if (driver == null) Repo.linkPhone(driverId) // lets this phone see the deliveries and the other drivers' locations
             driver = d
             title = d.name
             vacationListener["v"] = Repo.listenAbsencesAfter(driverId, Vacation.listenFrom(d, LocalDate.now().year)) {
