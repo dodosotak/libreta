@@ -287,8 +287,8 @@ fun showJoinCodeDialog(context: Context, driver: Driver) {
         builder.setNeutralButton("Odpojiť telefón") { _, _ ->
             MaterialAlertDialogBuilder(context)
                 .setTitle("Odpojiť telefón?")
-                .setMessage("Doterajší kód prestane platiť. Nový kód pre ${driver.name} sa zobrazí hneď po odpojení.")
-                .setPositiveButton("Odpojiť") { _, _ -> Repo.unlinkPhone(driver) { if (context.isOpen) showJoinCodeDialog(context, it) } }
+                .setMessage("${driver.name} bude musieť znova zadať kód (napr. na novom telefóne).")
+                .setPositiveButton("Odpojiť") { _, _ -> Repo.unlinkPhone(driver) }
                 .setNegativeButton("Zrušiť", null)
                 .show()
         }

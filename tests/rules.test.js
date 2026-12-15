@@ -2,7 +2,7 @@
 import test, { after, before, beforeEach } from "node:test";
 import { readFileSync } from "node:fs";
 import { assertFails, assertSucceeds, initializeTestEnvironment } from "@firebase/rules-unit-testing";
-import { deleteDoc, doc, getDoc, setDoc, updateDoc, writeBatch } from "firebase/firestore";
+import { deleteDoc, doc, getDoc, setDoc, updateDoc } from "firebase/firestore";
 
 let env;
 const as = (uid) => env.authenticatedContext(uid).firestore();
@@ -33,15 +33,11 @@ test("rates and their history: owner and manager write, nobody else", async () =
   await assertFails(updateDoc(doc(as("phone"), "drivers/d1"), { pastRates: past }));
 });
 
-test("unlinking changes the join code, the old one stops working", async () => {
-  const db = as("owner");
-  const batch = writeBatch(db);
-  batch.update(doc(db, "drivers/d1"), { uid: null, joinCode: "NEWCODE2" });
-  batch.set(doc(db, "joinCodes/NEWCODE2"), { driverId: "d1" });
-  batch.delete(doc(db, "joinCodes/OLDCODE2"));
-  await assertSucceeds(batch.commit());
-  await assertFails(updateDoc(doc(as("phone"), "drivers/d1"), { uid: "phone", linkCode: "OLDCODE2" }));
-  await assertSucceeds(updateDoc(doc(as("newphone"), "drivers/d1"), { uid: "newphone", linkCode: "NEWCODE2" }));
+test("after unlinking, the same join code links a phone again", async () => {
+  await assertSucceeds(updateDoc(doc(as("owner"), "drivers/d1"), { uid: null }));
+  await assertFails(getDoc(doc(as("phone"), "drivers/d1")));
+  await assertFails(updateDoc(doc(as("newphone"), "drivers/d1"), { uid: "newphone", linkCode: "WRONG222" }));
+  await assertSucceeds(updateDoc(doc(as("newphone"), "drivers/d1"), { uid: "newphone", linkCode: "OLDCODE2" }));
 });
 
 test("the newest version: everybody signed in reads, only the owner writes", async () => {

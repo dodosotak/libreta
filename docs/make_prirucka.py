@@ -17,7 +17,7 @@ from reportlab.platypus import (
 )
 from reportlab.platypus.tableofcontents import TableOfContents
 
-VERSION = "1.32"
+VERSION = "1.33"
 DATE = "december 2026"
 OUT = Path(__file__).with_name("Libreta-prirucka.pdf")
 
@@ -289,7 +289,7 @@ def build():
         "nárok na dovolenku, rok narodenia, <b>Stará sa o dieťa</b>, zostatok dovolenky z výplatnej pásky.",
         "Po uložení dostane zamestnanec <b>8-miestny kód</b> – pošlite mu ho (tlačidlo zdieľať). Týmto kódom sa prihlási.",
         "<b>Aktívny</b> – neaktívny zamestnanec sa nemôže prihlásiť a nie je v zozname Dnes.",
-        "<b>Odpojiť telefón</b> – telefón zamestnanca sa odhlási a starý kód prestane platiť; zobrazí sa nový, ktorý mu pošlete.",
+        "<b>Odpojiť telefón</b> – telefón zamestnanca sa odhlási; kód platí ďalej.",
         "Ťuknutím na zamestnanca otvoríte jeho smeny a neprítomnosti po mesiacoch; môžete pridať, opraviť alebo "
         "vymazať smenu či neprítomnosť (dovolenka, PN, OČR, náhradné a neplatené voľno, lekár).",
     )]

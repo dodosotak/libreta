@@ -357,19 +357,9 @@ object Repo {
         }.addOnFailureListener(::report)
     }
 
-    /**
-     * Takes the access away from the driver's phone. The old join code stops working (whoever has the phone may know it);
-     * [onDone] gets the driver with the new one.
-     */
-    fun unlinkPhone(driver: Driver, onDone: (Driver) -> Unit) {
-        val code = newJoinCode()
-        val batch = db.batch()
-            .update(drivers.document(driver.id), mapOf("uid" to null, "joinCode" to code))
-            .set(db.document("joinCodes/$code"), mapOf("driverId" to driver.id))
-        if (driver.joinCode.isNotEmpty()) batch.delete(db.document("joinCodes/${driver.joinCode}"))
-        batch.commit()
-            .addOnSuccessListener { onDone(driver.copy(uid = null, joinCode = code)) }
-            .addOnFailureListener(::report)
+    /** Takes the access away from the driver's phone; the same join code links a phone again (the owner's wish). */
+    fun unlinkPhone(driver: Driver) {
+        drivers.document(driver.id).update("uid", null).addOnFailureListener(::report)
     }
 
     // ---- driver's phone ----
