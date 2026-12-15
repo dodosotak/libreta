@@ -43,6 +43,12 @@ service cloud.firestore {
         && existsAfter(/databases/$(database)/documents/owners/$(request.auth.uid));
     }
 
+    // The newest Android version (AppUpdate.kt): the app offers it to phones with an older one.
+    match /meta/app {
+      allow get: if signedIn();
+      allow write: if isOwner();
+    }
+
     match /owners/{uid} {
       allow get: if signedIn() && request.auth.uid == uid;
       allow create: if signedIn() && request.auth.uid == uid
@@ -261,7 +267,7 @@ service cloud.firestore {
       // The manager adds drivers (not linked to a phone yet, with their join code) and edits their details and rates;
       // never the phone link or the code, and never deletes a driver.
       function managerFields() {
-        return ['name', 'type', 'rate', 'dayRate', 'dayHourly', 'nightRate', 'active', 'phone', 'weeklyHours', 'vacationPerYear',
+        return ['name', 'type', 'rate', 'dayRate', 'dayHourly', 'pastRates', 'nightRate', 'active', 'phone', 'weeklyHours', 'vacationPerYear',
           'birthYear', 'caresForChild', 'vacationBalance', 'vacationAsOf'];
       }
       allow create: if isManager()

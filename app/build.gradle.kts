@@ -27,8 +27,8 @@ android {
         applicationId = "sk.libreta.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 32
-        versionName = "1.31"
+        versionCode = 33
+        versionName = "1.32"
 
         manifestPlaceholders["mapsApiKey"] = mapsApiKey
 
@@ -76,6 +76,8 @@ dependencies {
     // Drivers' map and the route map (Google Maps with the phone's own position).
     implementation(libs.play.services.maps)
     testImplementation(libs.junit)
+    // The Android stub of org.json does nothing in unit tests (SharedPayrollTest reads JSON).
+    testImplementation("org.json:json:20240303")
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.junit)
 }

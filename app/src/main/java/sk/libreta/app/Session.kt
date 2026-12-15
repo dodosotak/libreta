@@ -49,6 +49,7 @@ object Session {
 
     fun signOut(activity: Activity) {
         LocationService.stop(activity)
+        ShiftReminder.cancel(activity)
         FirebaseAuth.getInstance().signOut()
         prefs(activity).edit().clear().apply()
         activity.startActivity(

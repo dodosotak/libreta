@@ -9,16 +9,21 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import java.time.Duration
 import java.time.LocalDateTime
 import java.time.ZoneId
 
 /**
- * Reminds the driver on their phone to end a shift that has been running for [Shift.OVERDUE_MINUTES].
- * The driver screen schedules it whenever it sees an open shift and cancels it when there is none.
+ * Reminds the driver on their phone to end a shift that has been running for [Shift.OVERDUE_MINUTES], then twice more.
+ * The driver screen schedules it whenever it sees an open shift and cancels it when there is none. The start is kept on
+ * the phone, because Android forgets alarms when the phone restarts.
  */
 class ShiftReminder : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
+        val start = prefs(context).getString(KEY_START, null)?.let { runCatching { LocalDateTime.parse(it) }.getOrNull() } ?: return
+        schedule(context, start) // the next one
+        if (intent.action != null) return // the phone restarted or the app was updated, not the alarm
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL, "Pripomienky smien", NotificationManager.IMPORTANCE_HIGH)
@@ -29,7 +34,7 @@ class ShiftReminder : BroadcastReceiver() {
         val notification = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_truck)
             .setContentTitle("Nezabudol si ukončiť smenu?")
-            .setContentText("Smena beží už ${Shift.OVERDUE_MINUTES / 60} hodín. Ukonči ju v Librete.")
+            .setContentText("Smena beží už ${Duration.between(start, LocalDateTime.now()).toHours()} hodín. Ukonči ju v Librete.")
             .setContentIntent(open)
             .setAutoCancel(true)
             .build()
@@ -46,14 +51,25 @@ class ShiftReminder : BroadcastReceiver() {
             context, 0, Intent(context, ShiftReminder::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        /** Sets (or moves) the single reminder to [Shift.OVERDUE_MINUTES] after [start]. */
+        private const val KEY_START = "start"
+        private const val TIMES = 3
+        private const val REPEAT_MINUTES = 2 * 60L
+
+        private fun prefs(context: Context) = context.getSharedPreferences("reminder", Context.MODE_PRIVATE)
+
+        /** When to remind next of a shift started at [start]; null after the last time. */
+        fun next(start: LocalDateTime, now: LocalDateTime): LocalDateTime? =
+            (0 until TIMES).map { start.plusMinutes(Shift.OVERDUE_MINUTES + it * REPEAT_MINUTES) }.firstOrNull { it.isAfter(now) }
+
         fun schedule(context: Context, start: LocalDateTime) {
-            val at = start.plusMinutes(Shift.OVERDUE_MINUTES).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-            if (at <= System.currentTimeMillis()) return
-            context.getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending(context))
+            prefs(context).edit().putString(KEY_START, start.toString()).apply()
+            val alarms = context.getSystemService(AlarmManager::class.java)
+            val at = next(start, LocalDateTime.now()) ?: return alarms.cancel(pending(context))
+            alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(), pending(context))
         }
 
         fun cancel(context: Context) {
+            prefs(context).edit().clear().apply()
             context.getSystemService(AlarmManager::class.java).cancel(pending(context))
             NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID)
         }

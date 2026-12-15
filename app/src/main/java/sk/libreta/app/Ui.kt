@@ -79,9 +79,14 @@ fun bindMonthSummary(
             }
         }.joinToString(" · ").ifEmpty { null },
         if (s.km > 0) "Najazdené: ${s.km} km" else null,
-        if (driver?.type == WorkerType.EMPLOYEE) "Denné smeny: ${s.dayShiftsText} · nočné: ${Fmt.hm(s.nightShiftMinutes)} h" else null,
-        if (showPay && driver != null) "Suma: ${Fmt.money(s.amount)} € (${driver.rateText})" else null,
-        if (showPay && driver?.rateMissing == true) "⚠ Chýba denná alebo nočná sadzba – zadajte ju pri vodičovi" else null,
+        if (driver != null && s.driver.type == WorkerType.EMPLOYEE) "Denné smeny: ${s.dayShiftsText} · nočné: ${Fmt.hm(s.nightShiftMinutes)} h" else null,
+        if (showPay && driver != null) "Suma: ${Fmt.money(s.amount)} € (${s.rateText})" else null,
+        when {
+            !showPay || driver == null -> null
+            s.rateProblem != null -> "⚠ Skontrolujte sadzbu: ${s.rateProblem}"
+            s.driver.rateMissing -> "⚠ Chýba denná alebo nočná sadzba – zadajte ju pri vodičovi"
+            else -> null
+        },
     ).joinToString("\n")
     val warnings = listOfNotNull(
         if (shifts.any { it.end == null }) "⚠ Neukončená smena sa do súčtu nezapočítava" else null,
@@ -113,6 +118,7 @@ fun bindShiftRow(row: RowHolder, shift: Shift, office: Boolean) {
         shift.editedText?.let { if (office) "✎ $it" else "✎ čas opravený" },
         if (office && shift.loggedLate) "⚠ v telefóne zapísané o " + listOfNotNull(shift.startLoggedAt, shift.endLoggedAt)
             .joinToString(" / ") { it.format(Fmt.TIME) } else null,
+        if (office && shift.isLong) "⚠ dlhá smena – skontrolujte koniec" else null,
     ).joinToString(" · ")
     row.value.text = if (end == null) "" else "${Fmt.hm(shift.workedMinutes)} h"
 }

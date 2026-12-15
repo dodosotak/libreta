@@ -6,6 +6,7 @@ import android.widget.TextView
 import androidx.fragment.app.Fragment
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.floatingactionbutton.FloatingActionButton
+import java.time.LocalDate
 import java.time.YearMonth
 
 class DriversFragment : Fragment(R.layout.fragment_list) {
@@ -16,7 +17,10 @@ class DriversFragment : Fragment(R.layout.fragment_list) {
     private val adapter = RowAdapter<Driver> { row, driver ->
         row.title.text = driver.name
         row.subtitle.text = buildString {
-            append(driver.type.label).append(" · ").append(driver.rateText)
+            append(driver.type.label).append(" · ").append(driver.asOf(LocalDate.now()).rateText)
+            driver.pastRates.firstOrNull { it.before > LocalDate.now() }?.let {
+                append(" (od ").append(it.before.format(Fmt.DATE)).append(": ").append(driver.ratesAt(it.before).text).append(")")
+            }
             if (driver.phone.isNotEmpty()) append(" · ☎ ").append(driver.phone)
             append(if (driver.uid != null) " · 📱 prepojený" else " · kód ${driver.joinCode}")
             if (!driver.active) append(" · neaktívny")

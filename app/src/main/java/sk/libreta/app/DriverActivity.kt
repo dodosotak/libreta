@@ -126,6 +126,7 @@ class DriverActivity : AppCompatActivity() {
         ) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
+        if (savedInstanceState == null) AppUpdate.check(this)
         button.setOnClickListener {
             val shift = open
             if (shift == null) {
@@ -173,7 +174,7 @@ class DriverActivity : AppCompatActivity() {
         listeners += Repo.listenDriver(driverId) { d ->
             if (d == null) return@listenDriver unlinked()
             if (driver == null) Repo.linkPhone(driverId) // lets this phone see the deliveries and the other drivers' locations
-            driver = d
+            driver = d.asOf(LocalDate.now())
             title = d.name
             vacationListener["v"] = Repo.listenAbsencesAfter(driverId, Vacation.listenFrom(d, LocalDate.now().year)) {
                 vacationAbsences = it

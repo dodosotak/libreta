@@ -27,3 +27,6 @@ firestore-debug.log
 
 # Real delivery sheets (recipients' addresses and phones) - never commit
 samples/
+
+# tests
+node_modules/

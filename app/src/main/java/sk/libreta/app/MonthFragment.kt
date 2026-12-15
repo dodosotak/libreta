@@ -35,11 +35,11 @@ class MonthFragment : Fragment(R.layout.fragment_month) {
     private val adapter = RowAdapter<DriverSummary> { row, s ->
         row.title.text = s.driver.name
         row.subtitle.text = listOfNotNull(
-            "${s.driver.type.label} · ${Fmt.count(s.days, "deň", "dni", "dní")} · ${s.driver.rateText}",
+            "${s.driver.type.label} · ${Fmt.count(s.days, "deň", "dni", "dní")} · ${s.rateText}",
             surchargeLine(s.surcharges),
             s.absenceDays.filterValues { it > 0 }.entries.joinToString(" · ") { "${it.key.label} ${it.value} d" }.ifEmpty { null },
         ).joinToString("\n")
-        row.value.text = "${Fmt.hm(s.minutes)} h\n${Fmt.money(s.amount)} €"
+        row.value.text = "${Fmt.hm(s.minutes)} h\n${Fmt.money(s.amount)} €" + if (s.rateProblem != null) " ⚠" else ""
         row.itemView.setOnClickListener { ShiftsActivity.open(requireContext(), s.driver.id, month) }
     }
 
@@ -110,6 +110,8 @@ class MonthFragment : Fragment(R.layout.fragment_month) {
         val ids = drivers.map { it.id }.toSet()
         shiftsByDriver.keys.retainAll(ids)
         absencesByDriver.keys.retainAll(ids)
+        // The type may have changed since; the vacation balance is for those who were employees that month.
+        val drivers = drivers.map { it.asOf(month.atEndOfMonth()) }
         vacationAbsences.keys.retainAll(drivers.filter { it.hasVacation }.map { it.id }.toSet())
         val keys = ids.flatMap { listOf("s:$it", "a:$it") }.toSet() + "closed" +
             drivers.filter { it.hasVacation }.map { "v:${it.id}:${Vacation.countedFrom(it, month.year)}" }
@@ -150,13 +152,7 @@ class MonthFragment : Fragment(R.layout.fragment_month) {
             surchargeLine(summaries.fold(Surcharges()) { acc, it -> acc + it.surcharges }),
             if (closed) "Mesiac je uzavretý – zmeny nie sú možné." else null,
         ).joinToString("\n")
-        val warnings = listOfNotNull(
-            absences.count { it.status == AbsenceStatus.PENDING }.takeIf { it > 0 }
-                ?.let { "⚠ Žiadosti o dovolenku čakajú na schválenie ($it) – záložka Dovolenky" },
-            shifts.count { it.end == null }.takeIf { it > 0 }?.let { "⚠ Neukončené smeny ($it) sa nezapočítavajú" },
-            shifts.count { it.loggedLate }.takeIf { it > 0 }?.let { "⚠ Smeny zapísané s iným časom ako na serveri: $it" },
-            shifts.count { it.editedAt != null }.takeIf { it > 0 }?.let { "✎ Smeny, ktorým vodič opravil čas: $it" },
-        )
+        val warnings = Report.problems(summaries, shifts, absences)
         view.findViewById<TextView>(R.id.warnings).apply {
             text = warnings.joinToString("\n")
             visibility = if (warnings.isEmpty()) View.GONE else View.VISIBLE
@@ -164,10 +160,23 @@ class MonthFragment : Fragment(R.layout.fragment_month) {
         view.findViewById<Button>(R.id.lock).text = if (closed) "Otvoriť mesiac" else "Uzavrieť mesiac"
     }
 
+    /** Before closing, everything that still needs a look is listed – for all drivers, whatever the filter shows. */
     private fun toggleClosed() {
-        val message = if (closed) "Otvoriť ${Fmt.month(month)}? Smeny a neprítomnosti sa budú dať znova meniť."
-        else "Uzavrieť ${Fmt.month(month)}? Nikto (ani šoféri) už v ňom nič nezmení, kým ho znova neotvoríte."
+        val message = if (closed) "Smeny a neprítomnosti sa budú dať znova meniť." else {
+            val ids = drivers.map { it.id }
+            if (!shiftsByDriver.keys.containsAll(ids) || !absencesByDriver.keys.containsAll(ids)) {
+                Toast.makeText(requireContext(), "Údaje sa ešte načítavajú, skúste o chvíľu.", Toast.LENGTH_SHORT).show()
+                return
+            }
+            val allShifts = shiftsByDriver.values.flatten()
+            val allAbsences = absencesByDriver.values.flatten()
+            val problems = listOfNotNull(if (month >= YearMonth.now()) "⚠ Mesiac sa ešte neskončil" else null) +
+                Report.problems(Report.summarize(month, drivers, allShifts, allAbsences), allShifts, allAbsences)
+            (if (problems.isEmpty()) "✓ Nenašlo sa nič na kontrolu." else "Skontrolujte pred uzavretím:\n\n" + problems.joinToString("\n")) +
+                "\n\nPo uzavretí nikto (ani vodiči) v mesiaci nič nezmení, kým ho znova neotvoríte."
+        }
         MaterialAlertDialogBuilder(requireContext())
+            .setTitle(if (closed) "Otvoriť ${Fmt.month(month)}?" else "Uzavrieť ${Fmt.month(month)}?")
             .setMessage(message)
             .setPositiveButton(if (closed) "Otvoriť" else "Uzavrieť") { _, _ -> Repo.setClosed(month, !closed) }
             .setNegativeButton("Zrušiť", null)

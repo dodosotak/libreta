@@ -12,6 +12,51 @@ enum class WorkerType(val label: String, val plural: String) {
     PART_TIME("Brigádnik", "Brigádnici"),
 }
 
+/** What a worker is paid: the type decides which of the rates count ([Report.pay]). */
+data class Rates(
+    val type: WorkerType,
+    val hourlyRate: Double = 0.0,
+    val dayRate: Double? = null,
+    val nightRate: Double? = null,
+    val dayHourly: Boolean = false,
+) {
+    /** "8,00 €/h" for a part-time worker, "deň 110,00 € · noc 10,00 €/h" (or "deň 6,50 €/h · …") for an employee. */
+    val text: String
+        get() = when {
+            type == WorkerType.PART_TIME -> "${Fmt.money(hourlyRate)} €/h"
+            dayRate == null && nightRate == null -> "sadzba nezadaná"
+            else -> "deň ${dayRate?.let(Fmt::money) ?: "–"} ${if (dayHourly) "€/h" else "€"} · noc ${nightRate?.let(Fmt::money) ?: "–"} €/h"
+        }
+
+    /** A rate that looks like a typing mistake (an hourly rate entered as the sum for a whole day…); null if fine. */
+    val suspicious: String?
+        get() = when {
+            type == WorkerType.PART_TIME ->
+                if (hourlyRate > MAX_HOURLY) "${Fmt.money(hourlyRate)} € za hodinu je nezvyčajne veľa" else null
+            !dayHourly && dayRate != null && dayRate > 0 && dayRate < MIN_DAILY ->
+                "${Fmt.money(dayRate)} € za celý deň je nezvyčajne málo – nemá to byť za hodinu?"
+            dayHourly && dayRate != null && dayRate > MAX_HOURLY -> "${Fmt.money(dayRate)} € za hodinu je nezvyčajne veľa – nemá to byť za deň?"
+            nightRate != null && nightRate > MAX_HOURLY -> "${Fmt.money(nightRate)} € za hodinu v noci je nezvyčajne veľa"
+            else -> null
+        }
+
+    /** What is missing to pay the given shifts – they would count as 0 €; null if nothing. */
+    fun missing(dayShifts: Boolean, nightShifts: Boolean): String? = when {
+        type == WorkerType.PART_TIME -> if ((dayShifts || nightShifts) && hourlyRate <= 0) "chýba hodinová sadzba" else null
+        dayShifts && (dayRate ?: 0.0) <= 0 -> "chýba denná sadzba"
+        nightShifts && (nightRate ?: 0.0) <= 0 -> "chýba nočná sadzba"
+        else -> null
+    }
+
+    private companion object {
+        const val MIN_DAILY = 20.0
+        const val MAX_HOURLY = 50.0
+    }
+}
+
+/** Rates that were valid for shifts started before [before] (and not before the previous entry's date). */
+data class PastRates(val before: LocalDate, val rates: Rates)
+
 data class Driver(
     val id: String = "",
     val name: String,
@@ -41,7 +86,36 @@ data class Driver(
     val birthYear: Int? = null,
     /** Permanently cares for a child – 25 days of vacation whatever the age. */
     val caresForChild: Boolean = false,
+    /** Earlier rates, oldest first; the rates above are valid from the last one's [PastRates.before] on. */
+    val pastRates: List<PastRates> = emptyList(),
 ) {
+    /** The newest rates – they may start only in the future ([ratesAt]). */
+    val rates: Rates get() = Rates(type, hourlyRate, dayRate, nightRate, dayHourly)
+
+    /** The rates valid for a shift started on [date]. */
+    fun ratesAt(date: LocalDate): Rates = pastRates.firstOrNull { date < it.before }?.rates ?: rates
+
+    /** The different rates valid during [month], in order. */
+    fun ratesIn(month: YearMonth): List<Rates> =
+        (listOf(month.atDay(1)) + pastRates.map { it.before }.filter { YearMonth.from(it) == month }).map(::ratesAt).distinct()
+
+    /** This driver with the type and rates valid on [date]. */
+    fun asOf(date: LocalDate): Driver = withRates(ratesAt(date))
+
+    private fun withRates(r: Rates) =
+        copy(type = r.type, hourlyRate = r.hourlyRate, dayRate = r.dayRate, nightRate = r.nightRate, dayHourly = r.dayHourly)
+
+    /**
+     * New rates valid from [from]; shifts before it keep the rates they had. Null [from] corrects a mistake: the newest
+     * rates are replaced for their whole time, also for months that already passed.
+     */
+    fun changeRates(new: Rates, from: LocalDate?): Driver {
+        if (from == null) return withRates(new)
+        val kept = pastRates.filter { it.before < from }
+        val old = ratesAt(from.minusDays(1))
+        return withRates(new).copy(pastRates = if (old == new) kept else kept + PastRates(from, old))
+    }
+
     /**
      * Vacation days for [year] (Zákonník práce § 103): 25 if the employee turns 33 by the end of that year or cares
      * for a child, otherwise [vacationPerYear] (20, or more if the owner gives more).
@@ -62,12 +136,7 @@ data class Driver(
     val dailyMinutes: Long get() = Math.round(weeklyHours * 60 / 5)
 
     /** "8,00 €/h" for a part-time worker, "deň 110,00 € · noc 10,00 €/h" (or "deň 6,50 €/h · …") for an employee. */
-    val rateText: String
-        get() = when {
-            type == WorkerType.PART_TIME -> "${Fmt.money(hourlyRate)} €/h"
-            dayRate == null && nightRate == null -> "sadzba nezadaná"
-            else -> "deň ${dayRate?.let(Fmt::money) ?: "–"} ${if (dayHourly) "€/h" else "€"} · noc ${nightRate?.let(Fmt::money) ?: "–"} €/h"
-        }
+    val rateText: String get() = rates.text
 
     /** Employees whose day or night rate is missing would be paid 0 for those hours. */
     val rateMissing: Boolean get() = type == WorkerType.EMPLOYEE && (dayRate == null || nightRate == null)
@@ -258,8 +327,23 @@ data class Shift(
     val km: Int?
         get() = if (kmStart != null && kmEnd != null && kmEnd >= kmStart) kmEnd - kmStart else null
 
+    /** A finished shift so long that its end was probably forgotten – worth a look before paying it. */
+    val isLong: Boolean get() = workedMinutes > LONG_MINUTES
+
+    /** Days from the start to the end of a shift over 24 hours, which the end's clock time alone can't tell; else null. */
+    val longEndDays: Long?
+        get() = end?.takeIf { it != endAt(start, it.toLocalTime()) }
+            ?.let { java.time.temporal.ChronoUnit.DAYS.between(start.toLocalDate(), it.toLocalDate()) }
+
     companion object {
         const val OVERDUE_MINUTES = 12 * 60L
+        const val LONG_MINUTES = 14 * 60L
+
+        /** The end from a clock time: earlier than the start = the next day; [days] ([longEndDays]) keeps a longer shift. */
+        fun endAt(start: LocalDateTime, end: java.time.LocalTime, days: Long? = null): LocalDateTime {
+            val sameDay = start.toLocalDate().atTime(end)
+            return if (days != null) sameDay.plusDays(days) else if (sameDay.isBefore(start)) sameDay.plusDays(1) else sameDay
+        }
     }
 
     /** The driver's phone time differs from the server time by more than 15 minutes – worth a look by the owner. */

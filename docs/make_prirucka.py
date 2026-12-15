@@ -17,7 +17,7 @@ from reportlab.platypus import (
 )
 from reportlab.platypus.tableofcontents import TableOfContents
 
-VERSION = "1.30"
+VERSION = "1.32"
 DATE = "december 2026"
 OUT = Path(__file__).with_name("Libreta-prirucka.pdf")
 
@@ -289,7 +289,7 @@ def build():
         "nárok na dovolenku, rok narodenia, <b>Stará sa o dieťa</b>, zostatok dovolenky z výplatnej pásky.",
         "Po uložení dostane zamestnanec <b>8-miestny kód</b> – pošlite mu ho (tlačidlo zdieľať). Týmto kódom sa prihlási.",
         "<b>Aktívny</b> – neaktívny zamestnanec sa nemôže prihlásiť a nie je v zozname Dnes.",
-        "<b>Odpojiť telefón</b> – telefón zamestnanca sa odhlási; kód platí ďalej.",
+        "<b>Odpojiť telefón</b> – telefón zamestnanca sa odhlási a starý kód prestane platiť; zobrazí sa nový, ktorý mu pošlete.",
         "Ťuknutím na zamestnanca otvoríte jeho smeny a neprítomnosti po mesiacoch; môžete pridať, opraviť alebo "
         "vymazať smenu či neprítomnosť (dovolenka, PN, OČR, náhradné a neplatené voľno, lekár).",
     )]
@@ -302,7 +302,8 @@ def build():
         "neprítomnosti, km a suma.",
         "<b>Export</b>: <b>Podklady k mzdám (PDF pre účtovníčku)</b>, <b>Uložiť / Odoslať CSV (Excel)</b>, "
         "<b>PDF výkazy na podpis</b> (strana na zamestnanca).",
-        "<b>Uzavrieť mesiac</b> – v uzavretom mesiaci nikto nič nezmení (ani vodič doplnením smeny), kým ho majiteľ "
+        "<b>Uzavrieť mesiac</b> – aplikácia najprv vypíše, čo treba skontrolovať (neukončené a nezvyčajne dlhé smeny, "
+        "čakajúce žiadosti, chýbajúce sadzby); v uzavretom mesiaci nikto nič nezmení (ani vodič doplnením smeny), kým ho majiteľ "
         "znova neotvorí.",
     )]
     s += [p("Menu ⋮", h2)]
@@ -347,6 +348,9 @@ def build():
     s += [p("Či je smena denná alebo nočná, vyberá vodič pri jej začatí. Pri starších smenách, kde sa to ešte "
             "nevyberalo, rozhoduje čas začiatku (5:00–16:59 denná, inak nočná). Ak zamestnancovi chýba denná alebo "
             "nočná sadzba, aplikácia upozorní a za také smeny počíta 0 €.")]
+    s += [p("<b>Zmena sadzby.</b> Pri uložení novej sadzby vyberiete, od ktorého dňa platí. Smeny spred tohto dňa ostanú "
+            "spočítané starou sadzbou. Možnosť <b>Oprava chyby</b> prepočíta aj staršie mesiace – použite ju len pri preklepe. "
+            "Ak by zmena zasiahla uzavretý mesiac, aplikácia sa opýta ešte raz.")]
     s += [table(["Príklad (fix 110 €, noc 10 €/h, brigádnik 8 €/h)", "Suma"], [
         ["Zamestnanec, denná 6:00–18:00", "110,00 €"],
         ["Zamestnanec, dve denné smeny v ten istý deň", "110,00 € (fix raz za deň)"],

@@ -79,15 +79,18 @@ object Repo {
 
     // ---- office accounts: owner and accountants ----
 
-    /** [Session.OWNER], [Session.MANAGER], [Session.ACCOUNTANT] or null for the signed-in email account. */
-    fun checkRole(onResult: (String?) -> Unit) {
+    /**
+     * [Session.OWNER], [Session.MANAGER], [Session.ACCOUNTANT] or null for the signed-in email account.
+     * [onFailed]: the server didn't answer, so the role isn't known – that is no reason to sign anybody out.
+     */
+    fun checkRole(onFailed: () -> Unit, onResult: (String?) -> Unit) {
         val uid = auth.currentUser?.uid ?: return onResult(null)
         val roles = listOf(Session.OWNER to "owners", Session.MANAGER to "managers", Session.ACCOUNTANT to "accountants")
         fun check(i: Int) {
             val (role, collection) = roles.getOrNull(i) ?: return onResult(null)
-            db.document("$collection/$uid").get()
+            db.document("$collection/$uid").get(Source.SERVER)
                 .addOnSuccessListener { if (it.exists()) onResult(role) else check(i + 1) }
-                .addOnFailureListener { onResult(null) }
+                .addOnFailureListener { Log.w("Libreta", "checkRole", it); onFailed() }
         }
         check(0)
     }
@@ -146,6 +149,25 @@ object Repo {
         val ref = db.document("closures/$month")
         val task = if (closed) ref.set(mapOf("at" to FieldValue.serverTimestamp(), "by" to auth.currentUser?.uid)) else ref.delete()
         task.addOnFailureListener(::report)
+    }
+
+    /** The closed months from [from] on (all if null); null when the server can't be asked. */
+    fun getClosedMonths(from: YearMonth?, onResult: (List<YearMonth>?) -> Unit) {
+        db.collection("closures").get(Source.SERVER)
+            .addOnSuccessListener { snap ->
+                onResult(snap.documents.mapNotNull { runCatching { YearMonth.parse(it.id) }.getOrNull() }.filter { from == null || it >= from }.sorted())
+            }
+            .addOnFailureListener { Log.w("Libreta", "getClosedMonths", it); onResult(null) }
+    }
+
+    /** Calls [onNewer] when meta/app names a newer version than this app's [versionCode] ([AppUpdate]). */
+    fun checkUpdate(versionCode: Long, office: Boolean, onNewer: (version: String, url: String?) -> Unit) {
+        db.document("meta/app").get(Source.SERVER)
+            .addOnSuccessListener { doc ->
+                val latest = doc.getLong(if (office) "officeCode" else "driverCode") ?: return@addOnSuccessListener
+                if (latest > versionCode) onNewer(doc.getString("version").orEmpty(), doc.getString("url")?.takeIf { it.startsWith("https://") })
+            }
+            .addOnFailureListener { Log.w("Libreta", "checkUpdate", it) } // offline – next time
     }
 
     // ---- vehicles ----
@@ -293,6 +315,12 @@ object Repo {
             "rate" to driver.hourlyRate,
             "dayRate" to driver.dayRate,
             "dayHourly" to driver.dayHourly,
+            "pastRates" to driver.pastRates.map {
+                mapOf(
+                    "before" to it.before.toString(), "type" to it.rates.type.name, "rate" to it.rates.hourlyRate,
+                    "dayRate" to it.rates.dayRate, "dayHourly" to it.rates.dayHourly, "nightRate" to it.rates.nightRate,
+                )
+            },
             "nightRate" to driver.nightRate,
             "active" to driver.active,
             "phone" to driver.phone,
@@ -329,9 +357,19 @@ object Repo {
         }.addOnFailureListener(::report)
     }
 
-    /** Lets the driver link a new phone with the same join code. */
-    fun unlinkPhone(driver: Driver) {
-        drivers.document(driver.id).update("uid", null).addOnFailureListener(::report)
+    /**
+     * Takes the access away from the driver's phone. The old join code stops working (whoever has the phone may know it);
+     * [onDone] gets the driver with the new one.
+     */
+    fun unlinkPhone(driver: Driver, onDone: (Driver) -> Unit) {
+        val code = newJoinCode()
+        val batch = db.batch()
+            .update(drivers.document(driver.id), mapOf("uid" to null, "joinCode" to code))
+            .set(db.document("joinCodes/$code"), mapOf("driverId" to driver.id))
+        if (driver.joinCode.isNotEmpty()) batch.delete(db.document("joinCodes/${driver.joinCode}"))
+        batch.commit()
+            .addOnSuccessListener { onDone(driver.copy(uid = null, joinCode = code)) }
+            .addOnFailureListener(::report)
     }
 
     // ---- driver's phone ----
@@ -461,9 +499,9 @@ object Repo {
             .addOnSuccessListener { snap ->
                 val clash = snap.documents.map { toShift(shift.driverId, it) }
                     .firstOrNull { it.id != shift.id && it.start < end && (it.end ?: now()) > shift.start }
-                onResult(clash?.let { "Prekrýva sa so smenou ${describe(it)}. Ak má zlý čas, oprav najprv tú." })
+                onResult(clash?.let { "Prekrýva sa so smenou ${describe(it)}. Ak má zlý čas, najprv treba opraviť tú." })
             }
-            .addOnFailureListener { onResult("Nepodarilo sa overiť tvoje smeny. Si pripojený na internet?") }
+            .addOnFailureListener { onResult("Nepodarilo sa overiť ostatné smeny. Skontroluj pripojenie na internet.") }
     }
 
     private fun describe(shift: Shift) =
@@ -486,8 +524,23 @@ object Repo {
         }
     }
 
-    /** Owner's manual entry/correction. A changed time drops its phone stamp – the owner vouches for it. */
-    fun saveShift(shift: Shift, original: Shift?) {
+    /**
+     * Owner's manual entry/correction; new times must not overlap another shift of the driver (the hours would count
+     * twice). [onResult] gets an error text or null when saved.
+     */
+    fun saveShift(shift: Shift, original: Shift?, onResult: (String?) -> Unit) {
+        if (original != null && shift.start == original.start && shift.end == original.end) {
+            writeShift(shift, original)
+            return onResult(null)
+        }
+        checkOverlap(shift) { error ->
+            if (error == null) writeShift(shift, original)
+            onResult(error)
+        }
+    }
+
+    /** A changed time drops its phone stamp – the owner vouches for it. */
+    private fun writeShift(shift: Shift, original: Shift?) {
         val data = hashMapOf<String, Any?>(
             "start" to shift.start.format(TIME),
             "end" to shift.end?.format(TIME),
@@ -936,7 +989,16 @@ object Repo {
         vacationAsOf = doc.getString("vacationAsOf")?.let { runCatching { LocalDate.parse(it) }.getOrNull() },
         birthYear = doc.getLong("birthYear")?.toInt(),
         caresForChild = doc.getBoolean("caresForChild") ?: false,
+        pastRates = (doc.get("pastRates") as? List<*>).orEmpty().mapNotNull { (it as? Map<*, *>)?.let(::toPastRates) }.sortedBy { it.before },
     )
+
+    private fun toPastRates(m: Map<*, *>): PastRates? = runCatching {
+        fun number(key: String) = (m[key] as? Number)?.toDouble()
+        PastRates(
+            LocalDate.parse(m["before"] as String),
+            Rates(WorkerType.valueOf(m["type"] as String), number("rate") ?: 0.0, number("dayRate"), number("nightRate"), m["dayHourly"] == true),
+        )
+    }.getOrNull()
 
     /** Absences written before vacation requests existed have no status – they were entered by the owner. */
     private fun toAbsence(driverId: String, doc: DocumentSnapshot): Absence? = runCatching {

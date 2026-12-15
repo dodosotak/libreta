@@ -25,6 +25,7 @@ import com.google.android.material.textfield.TextInputLayout
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
+import java.time.YearMonth
 
 fun showDriverDialog(context: Context, existing: Driver?) {
     val view = LayoutInflater.from(context).inflate(R.layout.dialog_driver, null)
@@ -155,27 +156,90 @@ fun showDriverDialog(context: Context, existing: Driver?) {
         }
         val balance = vacationBalance.text.toString().replace(',', '.').toDoubleOrNull()
         if (employee) day = money(rate) else hourly = money(rate) ?: 0.0
-        Repo.saveDriver(
-            Driver(
-                id = existing?.id.orEmpty(),
-                name = trimmed,
-                type = if (type.checkedRadioButtonId == R.id.type_part_time) WorkerType.PART_TIME else WorkerType.EMPLOYEE,
-                hourlyRate = hourly,
-                dayRate = day,
-                dayHourly = dayHourly.isChecked,
-                nightRate = money(nightRate),
-                active = existing == null || active.isChecked,
-                phone = phone.text.toString().trim(),
-                weeklyHours = weeklyHours.text.toString().replace(',', '.').toDoubleOrNull()?.takeIf { it > 0 && it <= 60 } ?: 40.0,
-                vacationPerYear = vacationPerYear.text.toString().toIntOrNull() ?: 20,
-                vacationBalance = balance,
-                vacationAsOf = if (balance != null) asOf else null,
-                birthYear = year(),
-                caresForChild = caresForChild.isChecked,
-            )
+        val entered = Driver(
+            id = existing?.id.orEmpty(),
+            name = trimmed,
+            type = if (type.checkedRadioButtonId == R.id.type_part_time) WorkerType.PART_TIME else WorkerType.EMPLOYEE,
+            hourlyRate = hourly,
+            dayRate = day,
+            dayHourly = dayHourly.isChecked,
+            nightRate = money(nightRate),
+            active = existing == null || active.isChecked,
+            phone = phone.text.toString().trim(),
+            weeklyHours = weeklyHours.text.toString().replace(',', '.').toDoubleOrNull()?.takeIf { it > 0 && it <= 60 } ?: 40.0,
+            vacationPerYear = vacationPerYear.text.toString().toIntOrNull() ?: 20,
+            vacationBalance = balance,
+            vacationAsOf = if (balance != null) asOf else null,
+            birthYear = year(),
+            caresForChild = caresForChild.isChecked,
+            pastRates = existing?.pastRates.orEmpty(),
         )
-        dialog.dismiss()
+        fun save(driver: Driver) {
+            Repo.saveDriver(driver)
+            dialog.dismiss()
+        }
+        if (entered.rates == existing?.rates) return@setOnClickListener save(entered)
+        confirmRates(context, entered.rates) {
+            if (existing == null) save(entered)
+            else askRatesFrom(context, existing) { from -> save(entered.copy(pastRates = existing.changeRates(entered.rates, from).pastRates)) }
+        }
     }
+}
+
+/** Asks once more when the new [rates] look like a typing mistake or a rate is missing. */
+private fun confirmRates(context: Context, rates: Rates, onOk: () -> Unit) {
+    val problem = rates.suspicious
+        ?: rates.missing(dayShifts = true, nightShifts = true)?.let { "$it – také smeny sa budú počítať za 0 €" }
+        ?: return onOk()
+    MaterialAlertDialogBuilder(context)
+        .setTitle("Je sadzba správna?")
+        .setMessage("${rates.text}\n\n⚠ ${problem.replaceFirstChar { it.uppercase() }}")
+        .setPositiveButton("Áno, uložiť") { _, _ -> onOk() }
+        .setNegativeButton("Opraviť", null)
+        .show()
+}
+
+/**
+ * From which day the changed rates are valid, so that the months already paid keep theirs; null = a correction of a
+ * mistake, valid also backwards. Asks again when the change touches closed months.
+ */
+private fun askRatesFrom(context: Context, existing: Driver, onChosen: (LocalDate?) -> Unit) {
+    fun checked(from: LocalDate?) {
+        val first = from ?: existing.pastRates.lastOrNull()?.before
+        Repo.getClosedMonths(first?.let { YearMonth.from(it) }) { closed ->
+            if (!context.isOpen) return@getClosedMonths
+            if (closed != null && closed.isEmpty()) return@getClosedMonths onChosen(from)
+            MaterialAlertDialogBuilder(context)
+                .setTitle("Zmeniť aj uzavreté mesiace?")
+                .setMessage(
+                    if (closed == null) "Nepodarilo sa overiť, či zmena nezasiahne uzavreté mesiace."
+                    else "Táto zmena prepočíta sumy aj v uzavretých mesiacoch: ${closed.joinToString(", ") { Fmt.month(it) }}."
+                )
+                .setPositiveButton("Zmeniť") { _, _ -> onChosen(from) }
+                .setNegativeButton("Zrušiť", null)
+                .show()
+        }
+    }
+    val today = LocalDate.now()
+    val thisMonth = today.withDayOfMonth(1)
+    val nextMonth = thisMonth.plusMonths(1)
+    MaterialAlertDialogBuilder(context)
+        .setTitle("Od kedy platí nová sadzba?")
+        .setItems(
+            arrayOf(
+                "Od ${thisMonth.format(Fmt.DATE)} (tento mesiac)", "Od ${nextMonth.format(Fmt.DATE)} (budúci mesiac)", "Od iného dňa…",
+                "Oprava chyby – prepočítať aj spätne",
+            )
+        ) { _, which ->
+            when (which) {
+                0 -> checked(thisMonth)
+                1 -> checked(nextMonth)
+                2 -> DatePickerDialog(context, { _, y, m, d -> checked(LocalDate.of(y, m + 1, d)) }, today.year, today.monthValue - 1, today.dayOfMonth).show()
+                else -> checked(null)
+            }
+        }
+        .setNegativeButton("Zrušiť", null)
+        .show()
 }
 
 /** The driver's own profile on their phone: name and type are read-only, the phone number is editable. */
@@ -223,8 +287,8 @@ fun showJoinCodeDialog(context: Context, driver: Driver) {
         builder.setNeutralButton("Odpojiť telefón") { _, _ ->
             MaterialAlertDialogBuilder(context)
                 .setTitle("Odpojiť telefón?")
-                .setMessage("${driver.name} bude musieť znova zadať kód (napr. na novom telefóne).")
-                .setPositiveButton("Odpojiť") { _, _ -> Repo.unlinkPhone(driver) }
+                .setMessage("Doterajší kód prestane platiť. Nový kód pre ${driver.name} sa zobrazí hneď po odpojení.")
+                .setPositiveButton("Odpojiť") { _, _ -> Repo.unlinkPhone(driver) { if (context.isOpen) showJoinCodeDialog(context, it) } }
                 .setNegativeButton("Zrušiť", null)
                 .show()
         }
@@ -550,12 +614,14 @@ fun showEditTimesDialog(context: Context, shift: Shift) {
     var date = shift.start.toLocalDate()
     var start = shift.start.toLocalTime()
     var end = shift.end?.toLocalTime()
+    // A shift over 24 hours keeps its end day until a new end is picked.
+    var endDays = shift.longEndDays
 
     fun build(): Shift {
         val startAt = date.atTime(start)
         return shift.copy(
             start = startAt,
-            end = end?.let { e -> date.atTime(e).let { if (it.isBefore(startAt)) it.plusDays(1) else it } },
+            end = end?.let { Shift.endAt(startAt, it, endDays) },
             kmEnd = if (asksKm && end != null) kmEndInput.text.toString().toIntOrNull() else shift.kmEnd,
         )
     }
@@ -567,7 +633,7 @@ fun showEditTimesDialog(context: Context, shift: Shift) {
         val edited = build()
         info.text = when (val e = edited.end) {
             null -> "Smena ešte prebieha. Ak už skončila, ťukni na „Do“ a zadaj čas."
-            else -> "Odpracované: ${Fmt.hm(edited.workedMinutes)} h" + if (e.toLocalDate() != date) " (koniec nasledujúci deň)" else ""
+            else -> "Odpracované: ${Fmt.hm(edited.workedMinutes)} h" + endDayText(date, e)
         }
     }
 
@@ -581,7 +647,7 @@ fun showEditTimesDialog(context: Context, shift: Shift) {
     }
     endButton.setOnClickListener {
         val initial = end ?: LocalTime.now()
-        TimePickerDialog(context, { _, h, min -> end = LocalTime.of(h, min); refresh() }, initial.hour, initial.minute, true).show()
+        TimePickerDialog(context, { _, h, min -> end = LocalTime.of(h, min); endDays = null; refresh() }, initial.hour, initial.minute, true).show()
     }
     refresh()
 
@@ -657,13 +723,15 @@ fun showShiftDialog(
     var date = existing?.start?.toLocalDate() ?: defaultDate
     var start: LocalTime = existing?.start?.toLocalTime() ?: LocalTime.of(6, 0)
     var end: LocalTime? = if (existing == null) LocalTime.of(14, 0) else existing.end?.toLocalTime()
+    // A shift over 24 hours keeps its end day until a new end is picked.
+    var endDays = existing?.longEndDays
     noteInput.setText(existing?.note.orEmpty())
     val type = shiftTypeChoice(context, existing?.let { Payroll.isNightShift(it) } ?: if (byDriver) null else Payroll.guessNight(start))
     view.findViewById<ViewGroup>(R.id.shift_type).addView(type)
 
     fun build(): Shift {
         val startAt = date.atTime(start)
-        val endAt: LocalDateTime? = end?.let { e -> date.atTime(e).let { if (it.isBefore(startAt)) it.plusDays(1) else it } }
+        val endAt: LocalDateTime? = end?.let { Shift.endAt(startAt, it, endDays) }
         return Shift(
             id = existing?.id.orEmpty(),
             driverId = driverId,
@@ -688,7 +756,7 @@ fun showShiftDialog(
         info.text = when (val e = shift.end) {
             null -> "Smena ešte prebieha"
             else -> "Odpracované: ${Fmt.hm(shift.workedMinutes)} h" +
-                if (e.toLocalDate() != date) " (koniec nasledujúci deň)" else ""
+                endDayText(date, e)
         }
     }
 
@@ -702,7 +770,7 @@ fun showShiftDialog(
     }
     endButton.setOnClickListener {
         val initial = end ?: LocalTime.now()
-        TimePickerDialog(context, { _, h, min -> end = LocalTime.of(h, min); refresh() }, initial.hour, initial.minute, true).show()
+        TimePickerDialog(context, { _, h, min -> end = LocalTime.of(h, min); endDays = null; refresh() }, initial.hour, initial.minute, true).show()
     }
     vehicleButton.setOnClickListener {
         val plates = vehicles.filter { it.active || it.plate == vehicle }.map { it.plate }
@@ -746,8 +814,7 @@ fun showShiftDialog(
             return@setOnClickListener
         }
         if (!byDriver) {
-            Repo.saveShift(shift, existing)
-            dialog.dismiss()
+            Repo.saveShift(shift, existing) { error -> if (error != null) info.text = error else dialog.dismiss() }
             return@setOnClickListener
         }
         val end = shift.end
@@ -765,3 +832,12 @@ fun showShiftDialog(
         }
     }
 }
+
+private fun endDayText(date: LocalDate, end: LocalDateTime) = when (end.toLocalDate()) {
+    date -> ""
+    date.plusDays(1) -> " (koniec nasledujúci deň)"
+    else -> " (koniec ${end.format(Fmt.DATE)})"
+}
+
+/** False when the screen was closed while the server was answering – a dialog can't be shown any more. */
+private val Context.isOpen: Boolean get() = (this as? android.app.Activity)?.let { !it.isFinishing && !it.isDestroyed } ?: true

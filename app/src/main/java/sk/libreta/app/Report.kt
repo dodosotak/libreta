@@ -21,6 +21,12 @@ data class DriverSummary(
     /** Fund of working time (fond pracovného času) under the driver's contract; 0 for workers on an agreement. */
     val fundDays: Int = 0,
     val fundMinutes: Long = 0,
+    /** Pay in euros, each shift by the rates valid on the day it started ([Report.pay]). */
+    val amount: Double = 0.0,
+    /** The rates valid during the month – more than one if they changed in it. */
+    val rates: List<Rates> = listOf(driver.rates),
+    /** A missing or suspicious rate of the shifts in the month; null if fine. */
+    val rateProblem: String? = null,
 ) {
     /** Absence days converted to hours of the contract, as on the payslip ("Dovolenka 2 d 16 h"). */
     fun absenceMinutes(type: AbsenceType): Long = absenceMinutesByType[type] ?: 0
@@ -28,23 +34,12 @@ data class DriverSummary(
     /** Worked minutes of the day shifts. */
     val dayShiftMinutes: Long get() = minutes - nightShiftMinutes
 
+    /** "deň 80,00 € · noc 10,00 €/h", after a change in the month "… → …". */
+    val rateText: String get() = rates.joinToString(" → ") { it.text }
+
     /** "8 dní", with the hours if the employee's day shifts are paid by the hour: "8 dní (92:43 h)". */
     val dayShiftsText: String
-        get() = Fmt.count(dayShifts, "deň", "dni", "dní") + if (driver.dayHourly) " (${Fmt.hm(dayShiftMinutes)} h)" else ""
-
-    /**
-     * Part-time worker: all hours at the hourly rate. Employee: the fixed day rate for each day with a day shift
-     * (however many hours) – or every hour of day shifts if [Driver.dayHourly] – plus every hour of night shifts (the driver's choice) at the night rate.
-     */
-    val amount: Double
-        get() {
-            val euros = when (driver.type) {
-                WorkerType.PART_TIME -> minutes * driver.hourlyRate / 60.0
-                WorkerType.EMPLOYEE -> (if (driver.dayHourly) dayShiftMinutes / 60.0 else dayShifts.toDouble()) * (driver.dayRate ?: 0.0) +
-                    nightShiftMinutes * (driver.nightRate ?: 0.0) / 60.0
-            }
-            return (euros * 100).roundToLong() / 100.0
-        }
+        get() = Fmt.count(dayShifts, "deň", "dni", "dní") + if (rates.any { it.dayHourly }) " (${Fmt.hm(dayShiftMinutes)} h)" else ""
 }
 
 /** Monthly totals and the payroll CSV export (semicolon separated, decimal comma – opens directly in Slovak Excel). */
@@ -69,7 +64,58 @@ object Report {
             .sortedWith(compareBy<DriverSummary> { it.driver.type }.thenBy(collator) { it.driver.name })
     }
 
-    fun summarize(month: YearMonth, driver: Driver, shifts: List<Shift>, absences: List<Absence>): DriverSummary {
+    /**
+     * Pay for [finished] shifts in euros, each by the rates valid on the day it started. Part-time worker: all hours at the
+     * hourly rate. Employee: the fixed day rate for each day with a day shift (however many hours) – or every hour of day
+     * shifts if [Rates.dayHourly] – plus every hour of night shifts (the driver's choice) at the night rate.
+     */
+    private fun pay(driver: Driver, finished: List<Shift>): Double {
+        val euros = byRates(driver, finished).sumOf { (rates, shifts) ->
+            val minutes = shifts.sumOf { it.workedMinutes }
+            val night = shifts.sumOf { Payroll.nightShiftMinutes(it) }
+            when (rates.type) {
+                WorkerType.PART_TIME -> minutes * rates.hourlyRate / 60.0
+                WorkerType.EMPLOYEE ->
+                    (if (rates.dayHourly) (minutes - night) / 60.0 else Payroll.dayShiftDays(shifts).toDouble()) * (rates.dayRate ?: 0.0) +
+                        night * (rates.nightRate ?: 0.0) / 60.0
+            }
+        }
+        return (euros * 100).roundToLong() / 100.0
+    }
+
+    private fun byRates(driver: Driver, finished: List<Shift>): List<Pair<Rates, List<Shift>>> =
+        finished.sortedBy { it.start }.groupBy { driver.ratesAt(it.start.toLocalDate()) }.toList()
+
+    private fun rateProblem(driver: Driver, finished: List<Shift>): String? =
+        byRates(driver, finished).firstNotNullOfOrNull { (rates, shifts) ->
+            rates.missing(shifts.any { !Payroll.isNightShift(it) }, shifts.any { Payroll.isNightShift(it) }) ?: rates.suspicious
+        }
+
+    /**
+     * What to check before paying or closing the month, one line each. [shifts] and [absences] of the month; requests
+     * that wait are in [absences] too.
+     */
+    fun problems(summaries: List<DriverSummary>, shifts: List<Shift>, absences: List<Absence>): List<String> {
+        val names = summaries.associate { it.driver.id to it.driver.name }
+        fun line(text: String, list: List<Shift>): String? {
+            val counts = list.groupingBy { it.driverId }.eachCount()
+            return names.filterKeys { it in counts }.map { (id, name) -> name + if (counts.getValue(id) > 1) " ${counts[id]}×" else "" }
+                .ifEmpty { null }?.joinToString(", ", prefix = "$text: ")
+        }
+        val pending = absences.count { it.status == AbsenceStatus.PENDING && it.driverId in names }
+        return listOfNotNull(
+            if (pending > 0) "⚠ Žiadosti o voľno čakajú na schválenie: $pending" else null,
+            line("⚠ Neukončené smeny (nezapočítavajú sa)", shifts.filter { it.end == null }),
+        ) + summaries.mapNotNull { s -> s.rateProblem?.let { "⚠ ${s.driver.name}: $it" } } + listOfNotNull(
+            line("⚠ Smeny dlhšie ako ${Shift.LONG_MINUTES / 60} h", shifts.filter { it.isLong }),
+            line("⚠ Smeny zapísané s iným časom ako na serveri", shifts.filter { it.loggedLate }),
+            line("✎ Smeny, ktorým vodič opravil čas", shifts.filter { it.editedAt != null }),
+        )
+    }
+
+    /** The summary's driver has the type and rates valid at the end of the month; the pay goes by each shift's day. */
+    fun summarize(month: YearMonth, fullDriver: Driver, shifts: List<Shift>, absences: List<Absence>): DriverSummary {
+        val driver = fullDriver.asOf(month.atEndOfMonth())
         val finished = shifts.filter { it.end != null }
         val fundDays = if (driver.type == WorkerType.EMPLOYEE) Payroll.workingDays(month) else 0
         return DriverSummary(
@@ -86,6 +132,9 @@ object Report {
             km = finished.sumOf { it.km ?: 0 },
             fundDays = fundDays,
             fundMinutes = fundDays * driver.dailyMinutes,
+            amount = pay(fullDriver, finished),
+            rates = fullDriver.ratesIn(month),
+            rateProblem = rateProblem(fullDriver, finished),
         )
     }
 
@@ -128,7 +177,7 @@ object Report {
         for (s in summaries) {
             val employee = s.driver.type == WorkerType.EMPLOYEE
             row(
-                s.driver.name, s.driver.type.label, *summaryCells(listOf(s)), *rateCells(s.driver), Fmt.money(s.amount),
+                s.driver.name, s.driver.type.label, *summaryCells(listOf(s)), *rateCells(s.rates), Fmt.money(s.amount),
                 if (employee) Fmt.decimal(s.driver.weeklyHours) else "",
                 if (employee) s.fundDays else "",
                 if (employee) Fmt.hours(s.fundMinutes) else "",
@@ -167,6 +216,7 @@ object Report {
                 if (shift.loggedLate) "čas v telefóne nesedí so serverom" else null,
                 shift.enteredAt?.let { "doplnil vodič dodatočne ${it.format(Fmt.DATE)}" },
                 shift.editedText,
+                if (shift.isLong) "dlhá smena" else null,
             ).joinToString(", ")
             row(
                 driver.name, driver.type.label, shift.start.format(Fmt.DATE), shift.start.format(Fmt.TIME), endText,
@@ -192,13 +242,14 @@ object Report {
         return out.toString()
     }
 
-    /** Sadzba €/h (part-time, or employees' day shifts paid by the hour), Denná suma €, Nočná €/h (employees). */
-    private fun rateCells(d: Driver): Array<Any> = when (d.type) {
-        WorkerType.PART_TIME -> arrayOf(Fmt.money(d.hourlyRate), "", "")
-        WorkerType.EMPLOYEE -> {
-            val day = d.dayRate?.let(Fmt::money).orEmpty()
-            arrayOf(if (d.dayHourly) day else "", if (d.dayHourly) "" else day, d.nightRate?.let(Fmt::money).orEmpty())
-        }
+    /** Sadzba €/h (part-time, or employees' day shifts paid by the hour), Denná suma €, Nočná €/h (employees); "a / b" after a change. */
+    private fun rateCells(rates: List<Rates>): Array<Any> {
+        fun cell(value: (Rates) -> Double?) = rates.mapNotNull(value).distinct().joinToString(" / ") { Fmt.money(it) }
+        return arrayOf(
+            cell { if (it.type == WorkerType.PART_TIME) it.hourlyRate else if (it.dayHourly) it.dayRate else null },
+            cell { if (it.type == WorkerType.EMPLOYEE && !it.dayHourly) it.dayRate else null },
+            cell { if (it.type == WorkerType.EMPLOYEE) it.nightRate else null },
+        )
     }
 
     private fun escape(cell: String): String =

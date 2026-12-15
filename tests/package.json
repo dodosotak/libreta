@@ -1,0 +1,15 @@
+{
+  "name": "libreta-tests",
+  "private": true,
+  "type": "module",
+  "description": "npm install, then: npm test (payroll logic), npm run test:all (also Firestore rules and the web app; needs firebase-tools, Java and Chrome)",
+  "scripts": {
+    "test": "node --test payroll.test.js",
+    "test:all": "npm test && firebase emulators:exec --config ../firebase.json --project demo-libreta --only auth,firestore,hosting \"node --test --test-concurrency=1 rules.test.js web.test.js\""
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^4.0.1",
+    "firebase": "^11.0.2",
+    "playwright-core": "^1.49.0"
+  }
+}

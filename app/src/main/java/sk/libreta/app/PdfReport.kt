@@ -120,7 +120,7 @@ object PdfReport {
                 w.row(
                     listOf(
                         s.driver.name, s.days.toString(), Fmt.hours(s.minutes), hours(sur.night), hours(sur.saturday),
-                        hours(sur.sunday), hours(sur.holiday), Fmt.money(s.driver.hourlyRate), Fmt.money(s.amount),
+                        hours(sur.sunday), hours(sur.holiday), s.rates.filter { it.type == WorkerType.PART_TIME }.joinToString(" / ") { Fmt.money(it.hourlyRate) }, Fmt.money(s.amount),
                     )
                 )
             }
@@ -193,8 +193,8 @@ object PdfReport {
     }
 
     private fun drawSheet(w: Writer, month: YearMonth, sheet: Sheet) {
-        val d = sheet.driver
-        val summary = Report.summarize(month, d, sheet.shifts, sheet.absences)
+        val summary = Report.summarize(month, sheet.driver, sheet.shifts, sheet.absences)
+        val d = summary.driver
 
         w.text("Evidencia pracovného času", w.title)
         w.text("${Fmt.month(month).replaceFirstChar { it.uppercase() }} · ${d.name} · ${d.type.label}", w.bold)

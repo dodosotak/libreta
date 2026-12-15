@@ -40,8 +40,10 @@ class MainActivity : AppCompatActivity() {
         if (savedInstanceState == null) nav.selectedItemId = R.id.nav_today
         if (savedInstanceState == null && Session.canEdit(this)) Repo.purgeOldPersonalData()
 
+        if (savedInstanceState == null) AppUpdate.check(this)
+
         // The role can change on the server (e.g. the accountant's access was removed).
-        Repo.checkRole { role ->
+        Repo.checkRole(onFailed = {}) { role ->
             if (role == Session.role(this)) return@checkRole
             if (role == null) {
                 Toast.makeText(this, "Tento účet nemá prístup do kancelárie.", Toast.LENGTH_LONG).show()

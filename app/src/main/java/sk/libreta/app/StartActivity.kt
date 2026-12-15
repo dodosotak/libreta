@@ -71,7 +71,10 @@ class StartActivity : AppCompatActivity() {
             busy("Prihlasujem…")
             auth.signInWithEmailAndPassword(mail, pass)
                 .addOnSuccessListener {
-                    Repo.checkRole { role ->
+                    Repo.checkRole(onFailed = {
+                        auth.signOut()
+                        showStatus("Server neodpovedal. Skontrolujte internet a skúste znova.")
+                    }) { role ->
                         if (role != null) return@checkRole officeReady(role)
                         auth.signOut()
                         showStatus("Tento účet nemá prístup do kancelárie.")
