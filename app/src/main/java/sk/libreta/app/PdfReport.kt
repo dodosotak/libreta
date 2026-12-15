@@ -240,7 +240,7 @@ object PdfReport {
         w.text("Spolu: ${Fmt.hm(summary.minutes)} h · ${Fmt.count(summary.days, "deň", "dni", "dní")}", w.bold)
         surchargeLine(summary.surcharges)?.let { w.text(it, w.normal) }
         if (d.type == WorkerType.EMPLOYEE) {
-            w.text("Denné smeny: ${Fmt.count(summary.dayShifts, "deň", "dni", "dní")} · nočné smeny: ${Fmt.hm(summary.nightShiftMinutes)} h", w.normal)
+            w.text("Denné smeny: ${summary.dayShiftsText} · nočné smeny: ${Fmt.hm(summary.nightShiftMinutes)} h", w.normal)
         }
         if (summary.km > 0) w.text("Najazdené: ${summary.km} km", w.normal)
 

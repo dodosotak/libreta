@@ -20,6 +20,8 @@ data class Driver(
     val hourlyRate: Double,
     /** Employees: a fixed sum for each day with a day shift ([Payroll.isNightShift]), however many hours ([Payroll.dayShiftDays]). */
     val dayRate: Double? = null,
+    /** Employees: [dayRate] is paid for every hour of a day shift instead of once a day. */
+    val dayHourly: Boolean = false,
     /** Employees: rate per hour of a night shift ([Payroll.isNightShift]). */
     val nightRate: Double? = null,
     val active: Boolean = true,
@@ -59,12 +61,12 @@ data class Driver(
     /** Hours of one working day under the contract, e.g. 4 h for a 20 h week. */
     val dailyMinutes: Long get() = Math.round(weeklyHours * 60 / 5)
 
-    /** "8,00 €/h" for a part-time worker, "deň 110,00 € · noc 10,00 €/h" for an employee. */
+    /** "8,00 €/h" for a part-time worker, "deň 110,00 € · noc 10,00 €/h" (or "deň 6,50 €/h · …") for an employee. */
     val rateText: String
         get() = when {
             type == WorkerType.PART_TIME -> "${Fmt.money(hourlyRate)} €/h"
             dayRate == null && nightRate == null -> "sadzba nezadaná"
-            else -> "deň ${dayRate?.let(Fmt::money) ?: "–"} € · noc ${nightRate?.let(Fmt::money) ?: "–"} €/h"
+            else -> "deň ${dayRate?.let(Fmt::money) ?: "–"} ${if (dayHourly) "€/h" else "€"} · noc ${nightRate?.let(Fmt::money) ?: "–"} €/h"
         }
 
     /** Employees whose day or night rate is missing would be paid 0 for those hours. */

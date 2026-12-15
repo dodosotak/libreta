@@ -79,7 +79,7 @@ fun bindMonthSummary(
             }
         }.joinToString(" · ").ifEmpty { null },
         if (s.km > 0) "Najazdené: ${s.km} km" else null,
-        if (driver?.type == WorkerType.EMPLOYEE) "Denné smeny: ${Fmt.count(s.dayShifts, "deň", "dni", "dní")} · nočné: ${Fmt.hm(s.nightShiftMinutes)} h" else null,
+        if (driver?.type == WorkerType.EMPLOYEE) "Denné smeny: ${s.dayShiftsText} · nočné: ${Fmt.hm(s.nightShiftMinutes)} h" else null,
         if (showPay && driver != null) "Suma: ${Fmt.money(s.amount)} € (${driver.rateText})" else null,
         if (showPay && driver?.rateMissing == true) "⚠ Chýba denná alebo nočná sadzba – zadajte ju pri vodičovi" else null,
     ).joinToString("\n")

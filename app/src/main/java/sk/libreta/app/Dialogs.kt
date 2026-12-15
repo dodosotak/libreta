@@ -35,6 +35,7 @@ fun showDriverDialog(context: Context, existing: Driver?) {
     val rateLayout = view.findViewById<TextInputLayout>(R.id.rate_layout)
     val nightRateLayout = view.findViewById<TextInputLayout>(R.id.night_rate_layout)
     val nightRate = view.findViewById<EditText>(R.id.night_rate)
+    val dayHourly = view.findViewById<CheckBox>(R.id.day_hourly)
     val rateHint = view.findViewById<TextView>(R.id.rate_hint)
     val type = view.findViewById<RadioGroup>(R.id.type)
     val active = view.findViewById<CheckBox>(R.id.active)
@@ -55,17 +56,24 @@ fun showDriverDialog(context: Context, existing: Driver?) {
     var hourly: Double = defaults.hourlyRate
     var day: Double? = defaults.dayRate
 
-    fun showRates() {
-        rate.setText((if (employee) day else hourly.takeIf { existing != null })?.let(Fmt::money).orEmpty())
-        rateLayout.hint = if (employee) "Denná suma (fix)" else "Hodinová sadzba"
-        rateLayout.suffixText = if (employee) "€" else "€/h"
-        nightRateLayout.visibility = if (employee) View.VISIBLE else View.GONE
+    fun showRateKind() {
+        val byHour = dayHourly.isChecked
+        rateLayout.hint = if (!employee) "Hodinová sadzba" else if (byHour) "Denná smena" else "Denná suma (fix)"
+        rateLayout.suffixText = if (employee && !byHour) "€" else "€/h"
+        dayHourly.visibility = if (employee) View.VISIBLE else View.GONE
         rateHint.text = if (employee) {
-            "Vodič pri začatí smeny vyberie, či je denná alebo nočná. Denná – pevná suma za deň, bez ohľadu na počet hodín. " +
+            "Vodič pri začatí smeny vyberie, či je denná alebo nočná. " +
+                (if (byHour) "Denná – každá hodina dennou sadzbou. " else "Denná – pevná suma za deň, bez ohľadu na počet hodín. ") +
                 "Nočná – každá hodina nočnou sadzbou."
         } else {
             "Všetky hodiny brigádnika sa platia hodinovou sadzbou."
         }
+    }
+
+    fun showRates() {
+        rate.setText((if (employee) day else hourly.takeIf { existing != null })?.let(Fmt::money).orEmpty())
+        showRateKind()
+        nightRateLayout.visibility = if (employee) View.VISIBLE else View.GONE
     }
 
     fun refresh() {
@@ -111,6 +119,8 @@ fun showDriverDialog(context: Context, existing: Driver?) {
     } else {
         active.visibility = View.GONE
     }
+    dayHourly.isChecked = defaults.dayHourly
+    dayHourly.setOnCheckedChangeListener { _, _ -> showRateKind() }
     showRates()
     type.setOnCheckedChangeListener { _, _ -> refresh() }
     asOfButton.setOnClickListener {
@@ -152,6 +162,7 @@ fun showDriverDialog(context: Context, existing: Driver?) {
                 type = if (type.checkedRadioButtonId == R.id.type_part_time) WorkerType.PART_TIME else WorkerType.EMPLOYEE,
                 hourlyRate = hourly,
                 dayRate = day,
+                dayHourly = dayHourly.isChecked,
                 nightRate = money(nightRate),
                 active = existing == null || active.isChecked,
                 phone = phone.text.toString().trim(),

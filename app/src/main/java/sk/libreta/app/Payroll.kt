@@ -84,7 +84,8 @@ object Payroll {
 
     /**
      * The owner's own rule (not the Labour Code night work 22:00–6:00): the driver chooses a day or night shift when
-     * starting it (the owner may correct it). Day shift = fixed day rate, however long; night shift = every hour at the
+     * starting it (the owner may correct it). Day shift = fixed day rate, however long
+     * (or every hour at the day rate, [Driver.dayHourly]); night shift = every hour at the
      * night rate. Older shifts without a choice: the start decides ([guessNight]).
      */
     fun isNightShift(shift: Shift): Boolean = shift.night ?: guessNight(shift.start.toLocalTime())

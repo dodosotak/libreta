@@ -1419,7 +1419,7 @@ const officeDriverOf = (snap) => {
   const d = snap.data();
   return {
     id: snap.id, name: d.name || "", type: d.type === "PART_TIME" ? "PART_TIME" : "EMPLOYEE",
-    hourlyRate: d.rate ?? 0, dayRate: d.dayRate ?? null, nightRate: d.nightRate ?? null, active: d.active !== false,
+    hourlyRate: d.rate ?? 0, dayRate: d.dayRate ?? null, dayHourly: d.dayHourly === true, nightRate: d.nightRate ?? null, active: d.active !== false,
     weeklyHours: d.weeklyHours ?? 40, vacationPerYear: d.vacationPerYear ?? 20, vacationBalance: d.vacationBalance ?? null,
     vacationAsOf: d.vacationAsOf || null, birthYear: d.birthYear ?? null, caresForChild: !!d.caresForChild,
     phone: d.phone || "", linked: !!d.uid, joinCode: d.joinCode || "",
@@ -1504,7 +1504,7 @@ function summarize(d, shifts, absences, month) {
   const dayShifts = new Set(finished.filter((s) => !isNightShift(s)).map((s) => dateKey(s.start))).size;
   const minutes = finished.reduce((sum, s) => sum + s.worked, 0);
   const euros = d.type === "PART_TIME" ? minutes * d.hourlyRate / 60
-    : dayShifts * (d.dayRate ?? 0) + nightShiftMinutes * (d.nightRate ?? 0) / 60;
+    : (d.dayHourly ? (minutes - nightShiftMinutes) / 60 : dayShifts) * (d.dayRate ?? 0) + nightShiftMinutes * (d.nightRate ?? 0) / 60;
   const fundDays = d.type === "EMPLOYEE" ? workingDays(first, last) : 0;
   return {
     driver: d, days: new Set(finished.map((s) => dateKey(s.start))).size, minutes, surcharges, nightShiftMinutes, dayShifts,
@@ -1596,10 +1596,14 @@ function surchargeLine(s) {
     .filter(([, m]) => m > 0).map(([label, m]) => `${label} ${hm(m)}`).join(" · ");
 }
 
+/** "8 dní", with the hours if the employee's day shifts are paid by the hour (DriverSummary.dayShiftsText). */
+const dayShiftsText = (s) => count(s.dayShifts, "deň", "dni", "dní")
+  + (s.driver.dayHourly ? ` (${hm(s.minutes - s.nightShiftMinutes)} h)` : "");
+
 function rateText(d) {
   if (d.type === "PART_TIME") return `${money(d.hourlyRate)} €/h`;
   if (d.dayRate == null && d.nightRate == null) return "sadzba nezadaná";
-  return `deň ${d.dayRate != null ? money(d.dayRate) : "–"} € · noc ${d.nightRate != null ? money(d.nightRate) : "–"} €/h`;
+  return `deň ${d.dayRate != null ? money(d.dayRate) : "–"} ${d.dayHourly ? "€/h" : "€"} · noc ${d.nightRate != null ? money(d.nightRate) : "–"} €/h`;
 }
 
 function renderOffice() {
@@ -1667,7 +1671,7 @@ function renderOfficeDetail() {
   $("office-total").textContent = `${hm(s.minutes)} h · ${money(s.amount)} €`;
   $("office-totals").textContent = [
     `${WORKER_TYPES[d.type][0]} · ${count(s.days, "deň", "dni", "dní")} · ${rateText(d)}`,
-    d.type === "EMPLOYEE" ? `Fond: ${s.fundDays} d · ${hoursText(s.fundMinutes)} h · denné smeny ${s.dayShifts} d · nočné ${hm(s.nightShiftMinutes)} h` : "",
+    d.type === "EMPLOYEE" ? `Fond: ${s.fundDays} d · ${hoursText(s.fundMinutes)} h · denné smeny ${s.dayShifts} d${d.dayHourly ? ` (${hm(s.minutes - s.nightShiftMinutes)} h)` : ""} · nočné ${hm(s.nightShiftMinutes)} h` : "",
     surchargeLine(s.surcharges),
     ABSENCE_TYPES.filter((t) => s.absenceMins[t]).map((t) => (BY_HOURS.has(t) ? `${ABSENCES[t]} ${hoursText(s.absenceMins[t])} h`
       : `${ABSENCES[t]} ${s.absenceDays[t] || 0} d`)).join(" · "),
@@ -1867,6 +1871,7 @@ const parseNumber = (value) => {
   const text = String(value ?? "").trim().replace(",", ".");
   return text === "" ? null : Number(text);
 };
+const DAY_FIXED = "Denná smena – fix (€)", DAY_HOURLY = "Denná smena (€/h)";
 const moneyValue = (n) => (n == null ? "" : money(n));
 
 async function editDriver(d) {
@@ -1885,9 +1890,10 @@ async function editDriver(d) {
       + `<label class="choice"><input type="radio" name="type" value="PART_TIME" ${employee ? "" : "checked"}>Brigádnik</label></div>`
       + `<div data-for="PART_TIME">${field("rate", "Hodinová sadzba (€/h)", d ? moneyValue(d.hourlyRate) : "", decimalInput)}`
       + `<p class="field-hint">Všetky hodiny brigádnika sa platia hodinovou sadzbou.</p></div>`
-      + `<div data-for="EMPLOYEE"><div class="field-row">${field("dayRate", "Denná smena – fix (€)", moneyValue(d?.dayRate), decimalInput)}`
+      + `<div data-for="EMPLOYEE"><div class="field-row">${field("dayRate", d?.dayHourly ? DAY_HOURLY : DAY_FIXED, moneyValue(d?.dayRate), decimalInput)}`
       + `${field("nightRate", "Nočná smena (€/h)", moneyValue(d?.nightRate), decimalInput)}</div>`
-      + `<p class="field-hint">Vodič pri začatí smeny vyberie, či je denná alebo nočná. Denná – pevná suma za deň bez ohľadu na počet hodín. Nočná – každá hodina nočnou sadzbou.</p>`
+      + `<label class="check"><input type="checkbox" name="dayHourly" ${d?.dayHourly ? "checked" : ""}>Denná smena platená za hodinu</label>`
+      + `<p class="field-hint">Vodič pri začatí smeny vyberie, či je denná alebo nočná. Denná – pevná suma za deň bez ohľadu na počet hodín, alebo (ak je zaškrtnuté) každá hodina dennou sadzbou. Nočná – každá hodina nočnou sadzbou.</p>`
       + `<div class="field-row">${field("weeklyHours", "Úväzok (h/týždeň)", decimal(d?.weeklyHours ?? 40), decimalInput)}`
       + `${field("vacationPerYear", "Základná dovolenka (dni)", d?.vacationPerYear ?? 20, 'inputmode="numeric"')}</div>`
       + field("birthYear", "Rok narodenia", d?.birthYear ?? "", 'inputmode="numeric" maxlength="4"')
@@ -1899,7 +1905,7 @@ async function editDriver(d) {
     ok: "Uložiť",
     validate: (data) => {
       if (!String(data.get("name") || "").trim()) return "Zadaj meno.";
-      for (const [name, label] of [["rate", "Hodinová sadzba"], ["dayRate", "Denná suma"], ["nightRate", "Nočná sadzba"], ["vacationBalance", "Zostatok dovolenky"]]) {
+      for (const [name, label] of [["rate", "Hodinová sadzba"], ["dayRate", "Denná sadzba"], ["nightRate", "Nočná sadzba"], ["vacationBalance", "Zostatok dovolenky"]]) {
         const n = parseNumber(data.get(name));
         if (n != null && (Number.isNaN(n) || n < 0)) return `${label}: zadaj číslo.`;
       }
@@ -1914,6 +1920,10 @@ async function editDriver(d) {
   };
   body.querySelectorAll("input[name=type]").forEach((r) => r.addEventListener("change", showType));
   showType();
+  const dayHourly = body.querySelector("input[name=dayHourly]");
+  dayHourly.addEventListener("change", () => {
+    body.querySelector("input[name=dayRate]").previousElementSibling.textContent = dayHourly.checked ? DAY_HOURLY : DAY_FIXED;
+  });
   const result = await opened;
   if (!result) return;
 
@@ -1926,6 +1936,7 @@ async function editDriver(d) {
     type: result.get("type") === "PART_TIME" ? "PART_TIME" : "EMPLOYEE",
     rate: parseNumber(result.get("rate")) ?? 0,
     dayRate: parseNumber(result.get("dayRate")),
+    dayHourly: result.get("dayHourly") === "on",
     nightRate: parseNumber(result.get("nightRate")),
     active: d ? result.get("active") === "on" : true,
     phone: String(result.get("phone") || "").trim().slice(0, 30),
@@ -1998,7 +2009,7 @@ function officeCsv() {
     ];
   };
   const rateCells = (d) => (d.type === "PART_TIME" ? [money(d.hourlyRate), "", ""]
-    : ["", d.dayRate != null ? money(d.dayRate) : "", d.nightRate != null ? money(d.nightRate) : ""]);
+    : [d.dayHourly ? moneyValue(d.dayRate) : "", d.dayHourly ? "" : moneyValue(d.dayRate), d.nightRate != null ? money(d.nightRate) : ""]);
 
   row("Výkaz odpracovaných hodín", monthName(month));
   row("");
@@ -2006,7 +2017,7 @@ function officeCsv() {
   row("Meno", "Typ", "Odpracované dni", "Hodiny (h:mm)", "Hodiny",
     "Noc (h)", "Sobota (h)", "Nedeľa (h)", "Sviatok (h)", "Nadčas nad 8 h/smenu (h)", "Nočné smeny (h)", "Denné smeny (dni)",
     ...ABSENCE_TYPES.map((t) => (BY_HOURS.has(t) ? `${ABSENCES[t]} (h)` : `${ABSENCES[t]} (dni)`)),
-    "Km", "Sadzba €/h (brigádnik)", "Denná suma €", "Nočná €/h", "Suma €",
+    "Km", "Sadzba €/h (brigádnik / denná smena)", "Denná suma €", "Nočná €/h", "Suma €",
     "Úväzok (h/týždeň)", "Fond (dni)", "Fond (h)", "Dovolenka (h)", "Zostatok dovolenky (dni)");
   for (const s of summaries) {
     const employee = s.driver.type === "EMPLOYEE";
@@ -2155,7 +2166,7 @@ function officeSheetsPdf() {
     const surcharges = surchargeLine(s.surcharges);
     if (surcharges) w.text(surcharges, STYLES.normal);
     if (d.type === "EMPLOYEE") {
-      w.text(`Denné smeny: ${count(s.dayShifts, "deň", "dni", "dní")} · nočné smeny: ${hm(s.nightShiftMinutes)} h`, STYLES.normal);
+      w.text(`Denné smeny: ${dayShiftsText(s)} · nočné smeny: ${hm(s.nightShiftMinutes)} h`, STYLES.normal);
     }
     if (s.km) w.text(`Najazdené: ${s.km} km`, STYLES.normal);
 

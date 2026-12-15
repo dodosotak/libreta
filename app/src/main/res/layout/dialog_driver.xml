@@ -100,6 +100,12 @@
         </com.google.android.material.textfield.TextInputLayout>
     </LinearLayout>
 
+    <CheckBox
+        android:id="@+id/day_hourly"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Denná smena platená za hodinu" />
+
     <TextView
         android:id="@+id/rate_hint"
         android:layout_width="match_parent"

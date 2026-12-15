@@ -25,15 +25,22 @@ data class DriverSummary(
     /** Absence days converted to hours of the contract, as on the payslip ("Dovolenka 2 d 16 h"). */
     fun absenceMinutes(type: AbsenceType): Long = absenceMinutesByType[type] ?: 0
 
+    /** Worked minutes of the day shifts. */
+    val dayShiftMinutes: Long get() = minutes - nightShiftMinutes
+
+    /** "8 dní", with the hours if the employee's day shifts are paid by the hour: "8 dní (92:43 h)". */
+    val dayShiftsText: String
+        get() = Fmt.count(dayShifts, "deň", "dni", "dní") + if (driver.dayHourly) " (${Fmt.hm(dayShiftMinutes)} h)" else ""
+
     /**
      * Part-time worker: all hours at the hourly rate. Employee: the fixed day rate for each day with a day shift
-     * (however many hours), plus every hour of night shifts (the driver's choice) at the night rate.
+     * (however many hours) – or every hour of day shifts if [Driver.dayHourly] – plus every hour of night shifts (the driver's choice) at the night rate.
      */
     val amount: Double
         get() {
             val euros = when (driver.type) {
                 WorkerType.PART_TIME -> minutes * driver.hourlyRate / 60.0
-                WorkerType.EMPLOYEE -> dayShifts * (driver.dayRate ?: 0.0) +
+                WorkerType.EMPLOYEE -> (if (driver.dayHourly) dayShiftMinutes / 60.0 else dayShifts.toDouble()) * (driver.dayRate ?: 0.0) +
                     nightShiftMinutes * (driver.nightRate ?: 0.0) / 60.0
             }
             return (euros * 100).roundToLong() / 100.0
@@ -115,7 +122,7 @@ object Report {
             "Meno", "Typ", "Odpracované dni", "Hodiny (h:mm)", "Hodiny",
             "Noc (h)", "Sobota (h)", "Nedeľa (h)", "Sviatok (h)", "Nadčas nad 8 h/smenu (h)", "Nočné smeny (h)", "Denné smeny (dni)",
             *AbsenceType.entries.map { if (it.byHours) "${it.label} (h)" else "${it.label} (dni)" }.toTypedArray(),
-            "Km", "Sadzba €/h (brigádnik)", "Denná suma €", "Nočná €/h", "Suma €",
+            "Km", "Sadzba €/h (brigádnik / denná smena)", "Denná suma €", "Nočná €/h", "Suma €",
             "Úväzok (h/týždeň)", "Fond (dni)", "Fond (h)", "Dovolenka (h)", "Zostatok dovolenky (dni)",
         )
         for (s in summaries) {
@@ -185,10 +192,13 @@ object Report {
         return out.toString()
     }
 
-    /** Sadzba €/h (part-time), Denná suma €, Nočná €/h (employees). */
+    /** Sadzba €/h (part-time, or employees' day shifts paid by the hour), Denná suma €, Nočná €/h (employees). */
     private fun rateCells(d: Driver): Array<Any> = when (d.type) {
         WorkerType.PART_TIME -> arrayOf(Fmt.money(d.hourlyRate), "", "")
-        WorkerType.EMPLOYEE -> arrayOf("", d.dayRate?.let(Fmt::money).orEmpty(), d.nightRate?.let(Fmt::money).orEmpty())
+        WorkerType.EMPLOYEE -> {
+            val day = d.dayRate?.let(Fmt::money).orEmpty()
+            arrayOf(if (d.dayHourly) day else "", if (d.dayHourly) "" else day, d.nightRate?.let(Fmt::money).orEmpty())
+        }
     }
 
     private fun escape(cell: String): String =

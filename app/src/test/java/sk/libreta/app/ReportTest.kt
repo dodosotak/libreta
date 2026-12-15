@@ -71,6 +71,23 @@ class ReportTest {
     }
 
     @Test
+    fun dayShiftPaidByTheHour() {
+        val driver = Driver("4", "Dana", WorkerType.EMPLOYEE, 7.0, dayRate = 6.5, nightRate = 7.5, dayHourly = true)
+        // 11:00–19:10 and two day shifts in one day: every hour counts (8:10 + 4:00 + 2:00 = 14:10 h × 6,50 €)
+        val day = Shift("20", "4", LocalDateTime.of(2026, 10, 6, 11, 0), LocalDateTime.of(2026, 10, 6, 19, 10))
+        val twoA = Shift("21", "4", LocalDateTime.of(2026, 10, 7, 6, 0), LocalDateTime.of(2026, 10, 7, 10, 0))
+        val twoB = Shift("22", "4", LocalDateTime.of(2026, 10, 7, 12, 0), LocalDateTime.of(2026, 10, 7, 14, 0))
+        assertEquals(92.08, Report.summarize(october, driver, listOf(day, twoA, twoB), emptyList()).amount, 0.001)
+        // The driver's choice decides, not the clock: a day shift until 2:00 stays at the day rate
+        val late = Shift("23", "4", LocalDateTime.of(2026, 10, 8, 7, 0), LocalDateTime.of(2026, 10, 9, 2, 0), night = false)
+        val night = Shift("24", "4", LocalDateTime.of(2026, 10, 12, 22, 0), LocalDateTime.of(2026, 10, 13, 6, 0), night = true)
+        assertEquals(19 * 6.5 + 8 * 7.5, Report.summarize(october, driver, listOf(late, night), emptyList()).amount, 0.001)
+        assertEquals("deň 6,50 €/h · noc 7,50 €/h", driver.rateText)
+        val csv = Report.csv(october, Report.summarize(october, listOf(driver), listOf(day)), listOf(day))
+        assertTrue(csv.contains(";6,50;;7,50;53,08;"))
+    }
+
+    @Test
     fun csvUsesDecimalCommaAndEscapesNames() {
         val csv = Report.csv(october, Report.summarize(october, listOf(anna, boris), shifts, absences), shifts, absences)
         assertTrue(csv.contains("Anna Nová;Zamestnanec;2;12:15;12,25;4,25;2,25;0,00;0,00;0,00;4,25;1;5;0;0;0;0;0,00;0,00;250;;110,00;10,00;152,50;40;22;176,00;40,00;\r\n"))

@@ -340,6 +340,7 @@ def build():
     s += [p("Suma za smeny", h2)]
     s += [table(["Kto", "Smena", "Výpočet"], [
         ["Zamestnanec", "denná", "pevná <b>denná suma (fix)</b> – raz za deň, bez ohľadu na počet hodín a koniec smeny"],
+        ["Zamestnanec s dennou smenou platenou za hodinu", "denná", "každá hodina smeny × <b>denná sadzba</b> (€/h)"],
         ["Zamestnanec", "nočná", "každá hodina smeny × <b>nočná sadzba</b> (€/h)"],
         ["Brigádnik", "akákoľvek", "všetky hodiny × <b>hodinová sadzba</b>"],
     ], [32, 28, 110])]

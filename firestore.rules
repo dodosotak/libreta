@@ -261,7 +261,7 @@ service cloud.firestore {
       // The manager adds drivers (not linked to a phone yet, with their join code) and edits their details and rates;
       // never the phone link or the code, and never deletes a driver.
       function managerFields() {
-        return ['name', 'type', 'rate', 'dayRate', 'nightRate', 'active', 'phone', 'weeklyHours', 'vacationPerYear',
+        return ['name', 'type', 'rate', 'dayRate', 'dayHourly', 'nightRate', 'active', 'phone', 'weeklyHours', 'vacationPerYear',
           'birthYear', 'caresForChild', 'vacationBalance', 'vacationAsOf'];
       }
       allow create: if isManager()
